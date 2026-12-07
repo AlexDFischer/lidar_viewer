@@ -5,8 +5,8 @@ import sys
 
 import numpy as np
 
-from full_resolution import VERTEX
-from native_kernel import load_kernel
+from terrain.full_resolution import VERTEX
+from terrain.native_kernel import load_kernel
 
 
 class PickQuery(C.Structure):

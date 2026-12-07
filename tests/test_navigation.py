@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from native_viewer import Camera
+from terrain.native_viewer import Camera
 
 
 class NavigationTests(unittest.TestCase):

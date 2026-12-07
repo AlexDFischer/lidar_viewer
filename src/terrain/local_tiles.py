@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from las_header import header
+from terrain.las_header import header
 
 
 def crs_signature(srs):

@@ -18,12 +18,12 @@ import uuid
 
 import numpy as np
 
-from coordinates import TileCoordinates
-from full_resolution import VERTEX
-from native_kernel import load_kernel
-from sinkhole_colormaps import depth_to_rgb
-from spatial_tiles import GRID, Blocks, block_ids
-from viewer_config import sinkhole_settings
+from terrain.coordinates import TileCoordinates
+from terrain.full_resolution import VERTEX
+from terrain.native_kernel import load_kernel
+from terrain.sinkhole_colormaps import depth_to_rgb
+from terrain.spatial_tiles import GRID, Blocks, block_ids
+from terrain.viewer_config import sinkhole_settings
 
 DEM_VERTEX = np.dtype([('xyz', '<f4', 3), ('rgba', 'u1', 4), ('depth', '<f4')])
 RASTER_BATCH = 2_000_000
@@ -457,7 +457,7 @@ def run_qgis_add(qgis_cfg, *, hillshade_path=None, sinkholes_path=None, python_e
     project_file = qgis_cfg.get('project_file') if isinstance(qgis_cfg, dict) else None
     if not project_file or (hillshade_path is None and sinkholes_path is None):
         return None
-    examples_dir = Path(__file__).resolve().parent / 'examples'
+    examples_dir = Path(__file__).resolve().parents[2] / 'examples'
     script = Path(qgis_cfg['script']) if qgis_cfg.get('script') else (examples_dir / 'add_to_qgis.py')
     if not script.is_file():
         raise RuntimeError(f'QGIS integration script not found: {script}')

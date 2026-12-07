@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from native_viewer import face_color_indices
+from terrain.native_viewer import face_color_indices
 
 
 class FaceColorTests(unittest.TestCase):

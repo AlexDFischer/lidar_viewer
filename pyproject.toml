@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "terrain"
+version = "0.1.0"
+description = "Interactive native OpenGL viewer for full-resolution aerial LiDAR tiles."
+readme = "README.md"
+requires-python = ">=3.13"
+
+[project.scripts]
+terrain = "terrain.native_viewer:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

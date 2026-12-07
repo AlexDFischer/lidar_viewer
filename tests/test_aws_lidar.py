@@ -7,7 +7,7 @@ import threading
 import time
 import unittest
 from urllib.parse import urlparse, parse_qs
-from aws_lidar import LidarS3, UsageLedger, LimitError, signed_request, LIST_MAX_BYTES
+from terrain.aws_lidar import LidarS3, UsageLedger, LimitError, signed_request, LIST_MAX_BYTES
 
 CREDS = {'access_key_id':'AKIAEXAMPLE1234567890', 'secret_access_key':'exampleSecretKey01234567890123456789', 'session_token':''}
 

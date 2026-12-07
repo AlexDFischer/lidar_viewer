@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 
-from local_tiles import catalog_local_tiles, remember_directories, startup_scene
+from terrain.local_tiles import catalog_local_tiles, remember_directories, startup_scene
 
 
 def find_local_tiles(cache, directories, xy, crs, reader):

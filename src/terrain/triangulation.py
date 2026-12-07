@@ -16,10 +16,10 @@ import tempfile
 
 import numpy as np
 
-from full_resolution import VERTEX
-from native_kernel import load_kernel
-from spatial_tiles import GRID, block_ids
-from viewer_config import mesh_settings
+from terrain.full_resolution import VERTEX
+from terrain.native_kernel import load_kernel
+from terrain.spatial_tiles import GRID, block_ids
+from terrain.viewer_config import mesh_settings
 
 FACE = np.dtype(('<u4', 3))
 FACE_BATCH = 250_000

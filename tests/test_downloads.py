@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
-from downloads import Cancelled, DownloadError, USGSPublic, covering_tiles, search_bounds
+from terrain.downloads import Cancelled, DownloadError, USGSPublic, covering_tiles, search_bounds
 
 
 HOST = 'https://prd-tnm.s3.amazonaws.com/staged'

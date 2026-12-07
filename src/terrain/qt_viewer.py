@@ -49,30 +49,30 @@ elif find_spec('PyQt6'):
 else:
     raise RuntimeError('Install PySide6 or PyQt6 to run the Qt viewer.')
 
-from aws_credentials import ENV_KEYS, CredentialError, browser_command, selected_profile
-from coordinates import PointPicker, TileCoordinates, parse_wgs84
-from downloads import (
+from terrain.aws_credentials import ENV_KEYS, CredentialError, browser_command, selected_profile
+from terrain.coordinates import PointPicker, TileCoordinates, parse_wgs84
+from terrain.downloads import (
     PAID_PROVIDER, PROVIDERS, contains_wgs84, covering_tiles, download_method, paid_estimate, paid_ledger,
     requester_pays_key, save_download_method, search_bounds,
 )
-from full_resolution import packed_path
-from las_header import LAS_PATTERNS, point_cloud_path, source_version
-from lidar_classes import class_label, format_share, palette_with_overrides
-from local_tiles import crs_signature, remember_directories, startup_scene
-from minimap import overview_frame, view_footprint
-from native_viewer import DEFAULT_POINT_SIZE, Camera, Renderer, SETTINGS_PATH, VIEWER_DIR, benchmark_tile, coordinate_rows
-from point_scan import load_center_scan
-from satellite import (
+from terrain.full_resolution import packed_path
+from terrain.las_header import LAS_PATTERNS, point_cloud_path, source_version
+from terrain.lidar_classes import class_label, format_share, palette_with_overrides
+from terrain.local_tiles import crs_signature, remember_directories, startup_scene
+from terrain.minimap import overview_frame, view_footprint
+from terrain.native_viewer import DEFAULT_POINT_SIZE, Camera, Renderer, SETTINGS_PATH, VIEWER_DIR, benchmark_tile, coordinate_rows
+from terrain.point_scan import load_center_scan
+from terrain.satellite import (
     GOOGLE_TILE_KEY, HORIZONTAL_UNIT_METERS, MAX_ZOOM, SATELLITE_PROVIDERS, TILE_SIZE,
     GoogleSatellite, GoogleXYZ, SatelliteCache, plan_for_tile, satellite_options,
     save_satellite_options, zoom_for_distance,
 )
-from spatial_tiles import Blocks, source_row_dtype, source_rows_path, spatial_path
-from sinkhole_colormaps import colormap_rgb
-from sinkholes import build_dem_mesh, cached_dem, dem_path, load_dem_data
-from tile_scene import ScenePicker, TileBounds, tile_contains_xy, tile_extents, tile_matrix
-from triangulation import available_cores, cached_mesh, mesh_path
-from viewer_config import (
+from terrain.spatial_tiles import Blocks, source_row_dtype, source_rows_path, spatial_path
+from terrain.sinkhole_colormaps import colormap_rgb
+from terrain.sinkholes import build_dem_mesh, cached_dem, dem_path, load_dem_data
+from terrain.tile_scene import ScenePicker, TileBounds, tile_contains_xy, tile_extents, tile_matrix
+from terrain.triangulation import available_cores, cached_mesh, mesh_path
+from terrain.viewer_config import (
     center_pick_backend, default_folder, dem_folder, ensure_folder_settings, folder_cache,
     hillshade_folder, load_folder_settings, mesh_settings, qgis_settings,
     read_settings, satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
@@ -194,7 +194,7 @@ class TileLoader(QProcess):
 
     def load(self, path=None, point_index=None, source_version=None, *, catalog=None, local_search=None):
         python = os.environ.get('POINT_CLOUD_PDAL_PYTHON') or sys.executable
-        arguments = ['-m', 'tile_worker']
+        arguments = ['-m', 'terrain.tile_worker']
         if path is not None:
             arguments.append(str(path))
         arguments.append(str(self.cache_dir.resolve()))
@@ -348,7 +348,7 @@ class AwsCredentialsPanel(QWidget):
         self.update_buttons()
         self.status.setText('Checking the AWS credential source…')
         self.check_worker.run_worker(sys.executable, [
-            '-m', 'aws_credentials', f'--profile={self.profile.text()}', '--save-profile',
+            '-m', 'terrain.aws_credentials', f'--profile={self.profile.text()}', '--save-profile',
         ])
 
     def checked(self, result):
@@ -731,7 +731,7 @@ class DownloadDialog(QDialog):
         self.show_status(message)
         self.update_buttons()
         self.worker.run_worker(sys.executable, [
-            '-m', 'downloads', self.provider, operation, *values,
+            '-m', 'terrain.downloads', self.provider, operation, *values,
         ])
 
     def search(self):
@@ -1039,7 +1039,7 @@ class NavigationDownloads:
         self.run('search', json.dumps(self.query))
 
     def run(self, operation, *args):
-        self.worker.run_worker(sys.executable, ['-m', 'downloads', self.provider, operation, *args])
+        self.worker.run_worker(sys.executable, ['-m', 'terrain.downloads', self.provider, operation, *args])
 
     def current_scene(self):
         tiles = self.window.viewport.tiles
@@ -2728,10 +2728,11 @@ class TerrainWindow(QMainWindow):
             file_menu.addAction('&Download point clouds…', self.choose_download)
             file_menu.addAction('Point cloud download options…', self.choose_download_options)
             file_menu.addAction('Google Maps satellite view download options…', self.choose_satellite_options)
-            self.close_action = QAction(self)
+            file_menu.addSeparator()
+            self.close_action = QAction('&Quit', self)
             self.close_action.setShortcut(keys.shortcuts['close'])
             self.close_action.triggered.connect(self.close)
-            self.addAction(self.close_action)
+            file_menu.addAction(self.close_action)
 
             view_menu = self.menuBar().addMenu('&View')
             self.satellite = SatelliteOverlay(self)
@@ -3594,7 +3595,7 @@ class TerrainWindow(QMainWindow):
         self.mesh_job = scene, path, vertices
         self.sidebar.show_mesh_status('Starting mesh worker…')
         self.mesh_loader.run_worker(sys.executable, [
-            '-m', 'triangulation', str(vertices),
+            '-m', 'terrain.triangulation', str(vertices),
             json.dumps(payload['info']), json.dumps(view.keys.mesh_settings),
             '--workers', str(self.sidebar.mesh_cores.value()),
         ])
@@ -3780,7 +3781,7 @@ class TerrainWindow(QMainWindow):
         self.dem_job = scene, path, vertices, kind
         self.sidebar.show_dem_status('Starting export worker…' if kind == 'hillshade' else 'Starting DEM worker…')
         worker_args = [
-            '-m', 'sinkholes', str(vertices),
+            '-m', 'terrain.sinkholes', str(vertices),
             json.dumps(payload['info']), json.dumps(view.keys.sinkhole_settings),
         ]
         needs_meta = False

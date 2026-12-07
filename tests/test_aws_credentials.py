@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-import aws_credentials as auth
+import terrain.aws_credentials as auth
 
 
 class CredentialTests(unittest.TestCase):

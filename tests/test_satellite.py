@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
-from satellite import (
+from terrain.satellite import (
     GOOGLE_TILE_KEY, GoogleSatellite, GoogleXYZ, MAX_ATLAS_TILES, MAX_ZOOM, SatelliteCache,
     SatelliteTexture, TILE_SIZE, assemble_atlas, parse_cache_headers, plan_atlas, plan_for_tile,
     satellite_options, save_satellite_options, zoom_for_distance,

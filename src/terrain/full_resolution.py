@@ -8,7 +8,7 @@ import tempfile
 
 import numpy as np
 
-from las_header import header
+from terrain.las_header import header
 
 HEADER_BYTES = 4096
 VERTEX = np.dtype([('xyz', '<f4', (3,)), ('intensity', '<u2'),

@@ -25,21 +25,22 @@ downloads.
 | Path | Responsibility |
 | --- | --- |
 | [README.md](README.md) | User guide: installation, controls, satellite overlays, AWS downloads, configuration, caches, and benchmarks. |
-| [run-native.sh](run-native.sh), [pixi.toml](pixi.toml), [pixi.lock](pixi.lock) | Native entry point and reproducible Linux Pixi environment. |
-| [settings.yaml](settings.yaml), [viewer_config.py](viewer_config.py) | User settings and validation. Qt shortcut validation and display labels live in `ViewerSettings` in `qt_viewer.py`. |
-| [native_viewer.py](native_viewer.py) | CLI, perspective `Camera`, OpenGL `Renderer` and shaders, point and face buffers, benchmark, and SDL2 offscreen setup. |
-| [qt_viewer.py](qt_viewer.py) | Qt window, viewport, controls, tile catalog, neighbor loading, context menus, sidebar, and worker orchestration. Supports PyQt6 and PySide6. |
-| [las_header.py](las_header.py), [tile_worker.py](tile_worker.py) | `LAS` header and path handling. The PDAL worker catalogs headers and CRS, prepares tiles, and reads individual source records. |
-| [full_resolution.py](full_resolution.py), [spatial_tiles.py](spatial_tiles.py) | PDAL streaming, versioned packed 16-byte vertices, 32 × 32 spatial ordering, block bounds, culling, and source-row indices. |
-| [tile_scene.py](tile_scene.py), [minimap.py](minimap.py) | Tile neighborhood, per-tile matrix translation, cross-tile picking, and frustum geometry for the overview. |
-| [local_tiles.py](local_tiles.py) | SQLite index of local `LAS` / `LAZ` bounds, CRS, and file versions for lookup before remote discovery. |
-| [coordinates.py](coordinates.py), [gps_time.py](gps_time.py), [lidar_classes.py](lidar_classes.py) | PROJ transformations, point picking, LAS GPS time conversion, class labels, and palettes. |
-| [point_scan.py](point_scan.py), [point_scan.c](point_scan.c), [build-point-scan.sh](build-point-scan.sh) | Screen-center distance scan for navigation scaling, with optional compiled C kernel and Python/NumPy fallback. |
-| [triangulation.py](triangulation.py), [steep_faces.c](steep_faces.c) | CPU mesh worker using SciPy Delaunay and nearest-neighbor spacing. Builds and caches triangle indices and face block bounds. |
-| [native_kernel.py](native_kernel.py), [build-kernel.sh](build-kernel.sh) | On-demand compilation and loading of optional C kernels (`point_scan`, `steep_faces`) into `.cache/`. |
-| [downloads.py](downloads.py), [aws_credentials.py](aws_credentials.py), [aws_lidar.py](aws_lidar.py) | Provider registry, background download worker, USGS TNMAccess client, AWS CLI credential resolution, and standard-library Requester Pays S3 backend with SigV4 and persistent SQLite usage ledger. |
-| [satellite.py](satellite.py) | Google Maps satellite tile provider, HTTP cache-header handling, and distance-based mosaic/patch planning. |
-| [benchmark_multitile.py](benchmark_multitile.py) | Offscreen SDL2 multi-tile benchmark for catalog selection, overview repaint, and 4-tile residency eviction. |
+| [pixi.toml](pixi.toml), [pixi.lock](pixi.lock), [pyproject.toml](pyproject.toml) | Package metadata, tasks, and reproducible Linux Pixi environment (`PYTHONPATH` points to `src/`). |
+| [settings.yaml](settings.yaml), [src/terrain/viewer_config.py](src/terrain/viewer_config.py) | User settings and validation. Qt shortcut validation and display labels live in `ViewerSettings` in `src/terrain/qt_viewer.py`. |
+| [src/terrain/__main__.py](src/terrain/__main__.py), [src/terrain/native_viewer.py](src/terrain/native_viewer.py) | CLI (`python -m terrain`), perspective `Camera`, OpenGL `Renderer` and shaders, point and face buffers, benchmark, and SDL2 offscreen setup. |
+| [src/terrain/qt_viewer.py](src/terrain/qt_viewer.py) | Qt window, viewport, controls, tile catalog, neighbor loading, context menus, sidebar, and worker orchestration. Supports PyQt6 and PySide6. |
+| [src/terrain/las_header.py](src/terrain/las_header.py), [src/terrain/tile_worker.py](src/terrain/tile_worker.py) | `LAS` header and path handling. The PDAL worker catalogs headers and CRS, prepares tiles, and reads individual source records. |
+| [src/terrain/full_resolution.py](src/terrain/full_resolution.py), [src/terrain/spatial_tiles.py](src/terrain/spatial_tiles.py) | PDAL streaming, versioned packed 16-byte vertices, 32 × 32 spatial ordering, block bounds, culling, and source-row indices. |
+| [src/terrain/tile_scene.py](src/terrain/tile_scene.py), [src/terrain/minimap.py](src/terrain/minimap.py) | Tile neighborhood, per-tile matrix translation, cross-tile picking, and frustum geometry for the overview. |
+| [src/terrain/local_tiles.py](src/terrain/local_tiles.py) | SQLite index of local `LAS` / `LAZ` bounds, CRS, and file versions for lookup before remote discovery. |
+| [src/terrain/coordinates.py](src/terrain/coordinates.py), [src/terrain/gps_time.py](src/terrain/gps_time.py), [src/terrain/lidar_classes.py](src/terrain/lidar_classes.py) | PROJ transformations, point picking, LAS GPS time conversion, class labels, and palettes. |
+| [src/terrain/point_scan.py](src/terrain/point_scan.py), [csrc/point_scan.c](csrc/point_scan.c) | Screen-center distance scan for navigation scaling, using the compiled C kernel. |
+| [src/terrain/triangulation.py](src/terrain/triangulation.py), [csrc/steep_faces.c](csrc/steep_faces.c) | CPU mesh worker using SciPy Delaunay and nearest-neighbor spacing. Builds and caches triangle indices and face block bounds. |
+| [src/terrain/sinkholes.py](src/terrain/sinkholes.py), [src/terrain/sinkhole_colormaps.py](src/terrain/sinkhole_colormaps.py), [csrc/fill_dem.c](csrc/fill_dem.c) | Bare-earth DEM gridding, depression filling, sinkhole extraction, GeoTIFF/GeoJSON export, and QGIS integration. |
+| [src/terrain/native_kernel.py](src/terrain/native_kernel.py) | Loads compiled C11 kernels (`point_scan`, `steep_faces`, `fill_dem`) built from `csrc/` into `.cache/` by Pixi tasks. |
+| [src/terrain/downloads.py](src/terrain/downloads.py), [src/terrain/aws_credentials.py](src/terrain/aws_credentials.py), [src/terrain/aws_lidar.py](src/terrain/aws_lidar.py) | Provider registry, background download worker, USGS TNMAccess client, AWS CLI credential resolution, and standard-library Requester Pays S3 backend with SigV4 and persistent SQLite usage ledger. |
+| [src/terrain/satellite.py](src/terrain/satellite.py) | Google Maps satellite tile provider, HTTP cache-header handling, and distance-based mosaic/patch planning. |
+| [src/terrain/benchmark_multitile.py](src/terrain/benchmark_multitile.py) | Offscreen SDL2 multi-tile benchmark for catalog selection, overview repaint, and 4-tile residency eviction. |
 | [tests/](tests/) | Unit tests, including simulated HTTP download tests, fake S3 Requester Pays tests, satellite cache tests, and Qt navigation download tests. |
 
 ## Data flow and invariants
@@ -102,7 +103,7 @@ Run these commands from this repository root:
 ```sh
 pixi install --locked
 pixi run --locked test-viewer
-./run-native.sh --help
+pixi run --locked terrain -- --help
 ```
 
 - Qt owns the normal desktop OpenGL context. SDL2 is used by the

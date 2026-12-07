@@ -7,14 +7,14 @@ import unittest
 
 import numpy as np
 
-from full_resolution import VERTEX
-from lidar_classes import PALETTE
-from sinkhole_colormaps import colormap_rgb, depth_to_rgb
-from sinkholes import (
+from terrain.full_resolution import VERTEX
+from terrain.lidar_classes import PALETTE
+from terrain.sinkhole_colormaps import colormap_rgb, depth_to_rgb
+from terrain.sinkholes import (
     build_dem, build_dem_mesh, cached_dem, compute_hillshade, extract_sinkholes, fill_depressions,
     load_dem_data, rasterize_dem, run_qgis_add, sanitized_qgis_env,
 )
-from viewer_config import SINKHOLE_COLORMAPS, SINKHOLE_DEFAULTS
+from terrain.viewer_config import SINKHOLE_COLORMAPS, SINKHOLE_DEFAULTS
 
 
 class SinkholeTests(unittest.TestCase):
@@ -147,7 +147,7 @@ class SinkholeTests(unittest.TestCase):
             # Verify CLI subprocess protocol returns cached result cleanly.
             viewer_dir = Path(__file__).resolve().parents[1]
             result = subprocess.run(
-                [sys.executable, '-m', 'sinkholes', str(vertices_path),
+                [sys.executable, '-m', 'terrain.sinkholes', str(vertices_path),
                  json.dumps(info), json.dumps(SINKHOLE_DEFAULTS)],
                 cwd=viewer_dir, capture_output=True, text=True, check=True,
             )
@@ -189,7 +189,7 @@ class SinkholeTests(unittest.TestCase):
 
             viewer_dir = Path(__file__).resolve().parents[1]
             subprocess.run(
-                [sys.executable, '-m', 'sinkholes', str(vertices_path),
+                [sys.executable, '-m', 'terrain.sinkholes', str(vertices_path),
                  json.dumps(info), json.dumps(SINKHOLE_DEFAULTS),
                  '--dem-folder', str(dem_dir), '--tile-name', 'USGS_tile_01',
                  '--srs', json.dumps(srs)],
@@ -257,7 +257,7 @@ class SinkholeTests(unittest.TestCase):
             srs = {'horizontal': 'EPSG:32613'}
             viewer_dir = Path(__file__).resolve().parents[1]
             result = subprocess.run(
-                [sys.executable, '-m', 'sinkholes', str(vertices_path),
+                [sys.executable, '-m', 'terrain.sinkholes', str(vertices_path),
                  json.dumps(info), json.dumps(SINKHOLE_DEFAULTS),
                  '--hillshade-folder', str(hs_dir), '--tile-name', 'USGS_tile_02',
                  '--srs', json.dumps(srs)],
@@ -366,7 +366,7 @@ class SinkholeTests(unittest.TestCase):
             srs = {'horizontal': 'EPSG:32613'}
             viewer_dir = Path(__file__).resolve().parents[1]
             result = subprocess.run(
-                [sys.executable, '-m', 'sinkholes', str(vertices_path),
+                [sys.executable, '-m', 'terrain.sinkholes', str(vertices_path),
                  json.dumps(info), json.dumps(SINKHOLE_DEFAULTS),
                  '--hillshade-folder', str(hs_dir),
                  '--sinkholes-folder', str(sh_dir),

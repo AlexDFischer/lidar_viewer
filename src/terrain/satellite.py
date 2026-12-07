@@ -13,8 +13,8 @@ from urllib.request import Request, urlopen
 
 import numpy as np
 
-from aws_credentials import config_directory, save_preference
-from coordinates import TileCoordinates
+from terrain.aws_credentials import config_directory, save_preference
+from terrain.coordinates import TileCoordinates
 
 GOOGLE_TILE_KEY = 'GOOGLE_MAPS_TILE_API_KEY'
 GOOGLE_XYZ = 'https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}'

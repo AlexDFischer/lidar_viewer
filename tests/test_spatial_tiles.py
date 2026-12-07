@@ -5,13 +5,13 @@ from unittest.mock import patch
 
 import numpy as np
 
-from full_resolution import HEADER_BYTES, VERTEX
-from native_viewer import Camera
-from spatial_tiles import prepare_spatial, source_row_dtype, source_rows_path
+from terrain.full_resolution import HEADER_BYTES, VERTEX
+from terrain.native_viewer import Camera
+from terrain.spatial_tiles import prepare_spatial, source_row_dtype, source_rows_path
 
 
 class SpatialTileTests(unittest.TestCase):
-    @patch('spatial_tiles.CHUNK_POINTS', 4000)
+    @patch('terrain.spatial_tiles.CHUNK_POINTS', 4000)
     def test_packed_records_and_culling_at_different_views(self):
         rng = np.random.default_rng(14)
         source = np.zeros(12000, dtype=VERTEX)

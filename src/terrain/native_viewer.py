@@ -11,13 +11,13 @@ from time import perf_counter
 
 import numpy as np
 
-from full_resolution import VERTEX, prepare
-from spatial_tiles import prepare_spatial
-from lidar_classes import PALETTE
-from las_header import point_cloud_path
-from viewer_config import default_folder, folder_cache, read_settings
+from terrain.full_resolution import VERTEX, prepare
+from terrain.spatial_tiles import prepare_spatial
+from terrain.lidar_classes import PALETTE
+from terrain.las_header import point_cloud_path
+from terrain.viewer_config import default_folder, folder_cache, read_settings
 
-VIEWER_DIR = Path(__file__).resolve().parent
+VIEWER_DIR = Path(__file__).resolve().parents[2]
 SETTINGS_PATH = VIEWER_DIR / 'settings.yaml'
 DEFAULT_POINT_SIZE = 3
 
@@ -913,7 +913,7 @@ def main():
             os.environ.setdefault('SDL_VIDEODRIVER', 'offscreen')
             run_offscreen_benchmark(args)
         else:
-            from qt_viewer import run_qt
+            from terrain.qt_viewer import run_qt
             return run_qt(args)
     except (ValueError, OSError, RuntimeError) as error:
         print(f'Terrain: {error}', file=sys.stderr)

@@ -16,10 +16,13 @@ libpdal-core = ">=2.10,<3"
 proj = ">=9,<10"
 sdl2 = ">=2,<3"
 
+[activation.env]
+PYTHONPATH = "$PIXI_PROJECT_ROOT/src"
+
 [tasks]
-build-point-scan = { cmd = "mkdir -p .cache && cc -std=c11 -O3 -fPIC -ffp-contract=off -Wall -Wextra -shared point_scan.c -o .cache/point_scan.so", inputs = ["point_scan.c", "pixi.toml"], outputs = [".cache/point_scan.so"] }
-build-steep-faces = { cmd = "mkdir -p .cache && cc -std=c11 -O3 -fPIC -ffp-contract=off -Wall -Wextra -shared steep_faces.c -o .cache/steep_faces.so", inputs = ["steep_faces.c", "pixi.toml"], outputs = [".cache/steep_faces.so"] }
-build-fill-dem = { cmd = "mkdir -p .cache && cc -std=c11 -O3 -fPIC -ffp-contract=off -Wall -Wextra -shared fill_dem.c -o .cache/fill_dem.so", inputs = ["fill_dem.c", "pixi.toml"], outputs = [".cache/fill_dem.so"] }
+build-point-scan = { cmd = "mkdir -p .cache && cc -std=c11 -O3 -fPIC -ffp-contract=off -Wall -Wextra -shared csrc/point_scan.c -o .cache/point_scan.so", inputs = ["csrc/point_scan.c", "pixi.toml"], outputs = [".cache/point_scan.so"] }
+build-steep-faces = { cmd = "mkdir -p .cache && cc -std=c11 -O3 -fPIC -ffp-contract=off -Wall -Wextra -shared csrc/steep_faces.c -o .cache/steep_faces.so", inputs = ["csrc/steep_faces.c", "pixi.toml"], outputs = [".cache/steep_faces.so"] }
+build-fill-dem = { cmd = "mkdir -p .cache && cc -std=c11 -O3 -fPIC -ffp-contract=off -Wall -Wextra -shared csrc/fill_dem.c -o .cache/fill_dem.so", inputs = ["csrc/fill_dem.c", "pixi.toml"], outputs = [".cache/fill_dem.so"] }
 build-kernels = { depends-on = ["build-point-scan", "build-steep-faces", "build-fill-dem"] }
-terrain = { cmd = "env -u POINT_CLOUD_PDAL_PYTHON python -m native_viewer", depends-on = ["build-kernels"] }
+terrain = { cmd = "env -u POINT_CLOUD_PDAL_PYTHON python -m terrain", depends-on = ["build-kernels"] }
 test-viewer = { cmd = "python -m unittest discover -s tests", depends-on = ["build-kernels"] }

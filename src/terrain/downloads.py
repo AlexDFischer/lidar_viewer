@@ -18,10 +18,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from aws_lidar import BUCKET, NANO, LidarS3, S3ResponseError, UsageLedger
+from terrain.aws_lidar import BUCKET, NANO, LidarS3, S3ResponseError, UsageLedger
 
-from aws_credentials import config_directory, resolve_credentials, save_preference
-from las_header import header
+from terrain.aws_credentials import config_directory, resolve_credentials, save_preference
+from terrain.las_header import header
 
 
 def log_verbose(message):

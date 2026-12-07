@@ -6,10 +6,10 @@ import unittest
 import numpy as np
 import pdal
 
-from full_resolution import HEADER_BYTES, VERTEX, prepare
-from gps_time import format_gps_time
-from las_header import header
-from tile_worker import read_point
+from terrain.full_resolution import HEADER_BYTES, VERTEX, prepare
+from terrain.gps_time import format_gps_time
+from terrain.las_header import header
+from terrain.tile_worker import read_point
 
 
 class FullResolutionTests(unittest.TestCase):

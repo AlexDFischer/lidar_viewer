@@ -11,7 +11,7 @@ from the repository root. See the [Pixi installation page](https://pixi.prefix.d
 
 ```sh
 pixi install --locked
-./run-native.sh
+pixi run --locked terrain
 ```
 
 Terrain catalogs LAS/LAZ files in the startup folder, `downloads/` by
@@ -23,7 +23,7 @@ headers on startup and loads full-resolution points as needed near the
 camera. You can also pass a single file explicitly.
 
 ```sh
-./run-native.sh /path/to/tile.laz
+pixi run --locked terrain /path/to/tile.laz
 ```
 
 Use **File → Open folder** to switch projects for the current session.
@@ -34,7 +34,7 @@ folder holds downloads and caches by default. Use `--cache-dir` to choose
 a different cache location at startup.
 
 ```sh
-./run-native.sh --tile-dir /path/to/project/tiles --cache-dir /path/to/project/cache
+pixi run --locked terrain -- --tile-dir /path/to/project/tiles --cache-dir /path/to/project/cache
 ```
 
 If the catalog is empty, select or download a local tile from the window.
@@ -127,7 +127,7 @@ including the S3 keys it checked. To save the terminal output as well,
 run this from the repository root.
 
 ```sh
-./run-native.sh 2>&1 | tee /tmp/terrain.log
+pixi run --locked terrain 2>&1 | tee /tmp/terrain.log
 ```
 
 ### What Pixi installs
@@ -142,30 +142,17 @@ run this from the repository root.
 
 Pixi manages the Conda packages directly. A separate Conda installation
 or `.venv/` is unnecessary.
-The launcher uses the Pixi `terrain` task by default and shares that
-environment across the desktop app, LAZ worker, and triangulation worker.
-The offscreen benchmark uses SDL2 for its OpenGL context.
+The `terrain` task shares one environment across the desktop app, LAZ
+worker, and triangulation worker. The offscreen benchmark uses SDL2 for
+its OpenGL context.
 
 ### Manual environments
 
-To use one existing environment, set `POINT_CLOUD_PYTHON` to the Python
-executable that has all the dependencies. To split the environments, set
-`POINT_CLOUD_QT_PYTHON` to the viewer interpreter and
-`POINT_CLOUD_PDAL_PYTHON` to the data worker interpreter.
-
-```sh
-POINT_CLOUD_QT_PYTHON=/path/to/qt/bin/python \
-POINT_CLOUD_PDAL_PYTHON=/path/to/pdal/bin/python \
-./run-native.sh /path/to/tile.laz
-```
-
-The desktop interpreter needs NumPy, PyYAML, PyQt6 or PySide6, and
-compatible Qt and OpenGL libraries. It also uses SciPy for triangulation
-and PROJ for coordinate conversion. The data interpreter needs NumPy and
-PDAL. In a split setup, the launcher runs `--prepare-only` and
-`--offscreen` with the data interpreter. Offscreen benchmarks also need
-SDL2 and OpenGL. The launcher's fallback search includes
-`.cache/pdal-env/` and a local `.venv/`.
+To run without Pixi, set `PYTHONPATH=src` and launch `python -m terrain`
+from a Python environment with NumPy, PyYAML, PyQt6 or PySide6, SciPy,
+PROJ, PDAL, and compatible OpenGL libraries (plus SDL2 for offscreen
+benchmarks). To use a separate Python interpreter for the PDAL data
+worker, set `POINT_CLOUD_PDAL_PYTHON` to that interpreter's path.
 
 ## Navigate and inspect
 
@@ -383,9 +370,9 @@ when needed. Keep the source files and any local labels you care about.
 ## Benchmarks and tests
 
 ```sh
-./run-native.sh /path/to/tile.laz --prepare-only
-./run-native.sh /path/to/tile.laz --benchmark 30
-./run-native.sh /path/to/tile.laz --offscreen --benchmark 5
+pixi run --locked terrain -- /path/to/tile.laz --prepare-only
+pixi run --locked terrain -- /path/to/tile.laz --benchmark 30
+pixi run --locked terrain -- /path/to/tile.laz --offscreen --benchmark 5
 pixi run --locked test-viewer
 ```
 
@@ -406,7 +393,7 @@ the initial tile's memory mappings are released when the camera leaves.
 It also times the first approach and the warm revisit to the same corner.
 
 ```sh
-pixi run --locked python -m benchmark_multitile --frames 35 --points-per-tile 300000
+pixi run --locked python -m terrain.benchmark_multitile --frames 35 --points-per-tile 300000
 ```
 
 Use `--catalog-only` to skip OpenGL and tile generation. The full run uses
@@ -416,6 +403,6 @@ the benchmark and any software rendering allocations.
 
 The test command runs the viewer's unit tests. To run the full suite
 manually, use an environment with PDAL, NumPy, PyYAML, and SciPy and run
-`python -m unittest discover -s tests` from the repository root.
-In a split setup, use `python -m unittest tests.test_triangulation`
+`PYTHONPATH=src python -m unittest discover -s tests` from the repository root.
+In a split setup, use `PYTHONPATH=src python -m unittest tests.test_triangulation`
 to run the mesh tests in the desktop environment with SciPy.

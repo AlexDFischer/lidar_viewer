@@ -9,8 +9,8 @@ import numpy as np
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from downloads import FREE_PROVIDER, PAID_PROVIDER, PROVIDERS
-from qt_viewer import (
+from terrain.downloads import FREE_PROVIDER, PAID_PROVIDER, PROVIDERS
+from terrain.qt_viewer import (
     NavigationDownloads, QApplication, QDialog, QLabel, QTableWidget, QWidget,
     TerrainWindow, format_distance_km, haversine_km, jump_distance_km, nearest_tile_xy,
 )
@@ -214,7 +214,7 @@ class JumpDownloadTests(unittest.TestCase):
             captured['labels'] = [w.text() for w in dialog.findChildren(QLabel)]
             return QDialog.DialogCode.Rejected
 
-        with patch('qt_viewer.paid_cost_text', return_value='Estimated AWS charge: $0.01') as cost_fn, \
+        with patch('terrain.qt_viewer.paid_cost_text', return_value='Estimated AWS charge: $0.01') as cost_fn, \
                 patch.object(QDialog, 'exec', fake_exec):
             self.nav.received({'tiles': [tile]})
             cost_fn.assert_called_once_with([tile])

@@ -4,10 +4,10 @@ import unittest
 
 import numpy as np
 
-from coordinates import PointPicker, parse_wgs84
-from full_resolution import VERTEX
-from point_scan import load_center_scan
-from spatial_tiles import Blocks
+from terrain.coordinates import PointPicker, parse_wgs84
+from terrain.full_resolution import VERTEX
+from terrain.point_scan import load_center_scan
+from terrain.spatial_tiles import Blocks
 
 
 class PointPickerTests(unittest.TestCase):
@@ -75,7 +75,7 @@ class PointPickerTests(unittest.TestCase):
             self.assertEqual(picker.select(camera, (100, 100), (43, 43), set(), 10), 0)
 
     def test_perspective_picker_uses_depth_and_excludes_points_behind_camera(self):
-        from native_viewer import Camera
+        from terrain.native_viewer import Camera
 
         points = np.zeros(3, dtype=VERTEX)
         # Both first returns project to the same cursor. The last is behind the eye.
@@ -94,7 +94,7 @@ class PointPickerTests(unittest.TestCase):
             self.assertEqual(picker.select(camera.matrix(1), (200, 200), (115, 100), set(), 10), 1)
 
     def test_center_prefers_nearest_vantage_within_circle(self):
-        from native_viewer import Camera
+        from terrain.native_viewer import Camera
 
         camera = Camera({'bounds': [-50, -50, 0, 50, 50, 120]}, 1)
         camera.fit(1, top=True)
@@ -120,7 +120,7 @@ class PointPickerTests(unittest.TestCase):
             self.assertIsNone(center(10, {1, 2, 3}))
 
     def test_indexed_fallback_matches_exhaustive_screen_distance(self):
-        from native_viewer import Camera
+        from terrain.native_viewer import Camera
 
         rng = np.random.default_rng(30)
         points = np.zeros(900, dtype=VERTEX)
@@ -147,7 +147,7 @@ class PointPickerTests(unittest.TestCase):
                     np.testing.assert_array_equal(picked, reference)
 
     def test_compiled_picker_matches_numpy(self):
-        from native_viewer import Camera
+        from terrain.native_viewer import Camera
 
         center_scan = load_center_scan()
         if center_scan is None:

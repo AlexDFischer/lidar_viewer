@@ -13,9 +13,9 @@ import numpy as np
 import pdal
 
 import qt_viewer as qt
-from full_resolution import VERTEX
-from native_viewer import Camera, Renderer, SETTINGS_PATH, init_sdl
-from viewer_config import read_settings
+from terrain.full_resolution import VERTEX
+from terrain.native_viewer import Camera, Renderer, SETTINGS_PATH, init_sdl
+from terrain.viewer_config import read_settings
 
 
 def timing(samples):

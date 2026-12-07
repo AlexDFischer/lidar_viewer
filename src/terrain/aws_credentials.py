@@ -103,7 +103,7 @@ def cli_environment():
 
 def browser_command(profile, identity_center=False):
     profile = selected_profile(profile)
-    repo = Path(__file__).resolve().parent
+    repo = Path(__file__).resolve().parents[2]
     aws_dir = Path.home() / '.aws'
     config = Path(os.environ.get('AWS_CONFIG_FILE') or aws_dir / 'config').expanduser()
     cache = (aws_dir / 'sso/cache' if identity_center else
