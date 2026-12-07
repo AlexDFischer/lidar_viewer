@@ -2,6 +2,17 @@
 # File → Open folder switches folders for the current session.
 default_folder: downloads/
 
+# Optional directory where Terrain also exports georeferenced GeoTIFF (.tif) DEMs
+# when building DEMs (e.g. a shared folder for QGIS). Usually set per project in
+# that project folder's settings.yaml. Relative paths resolve from the
+# settings.yaml file's directory. Set to null to disable GeoTIFF export.
+dem_folder: null
+
+# Directory where Terrain writes sinkhole-highlighted hillshade GeoTIFFs
+# (<tile>_hillshade.tif) when using Build hillshade. Relative paths resolve from
+# the settings.yaml file's directory. Set to null to disable hillshade export.
+hillshade_folder: hillshades/
+
 # Listed top to bottom. Set expanded to false to start a section collapsed.
 # Restart Terrain to apply changes. Omitted sections follow in their default order.
 sidebar_sections:
@@ -121,6 +132,12 @@ sinkhole_extraction:
   # Available colormaps: rainbow_4_reverse, gist_rainbow, viridis_reverse,
   # plasma_reverse, spring_reverse, winter_reverse, cool.
   colormap: rainbow_4_reverse
+
+  # Hillshade lighting parameters and GeoTIFF overview pyramid levels.
+  hillshade_z_factor: 1.0
+  hillshade_azimuth: 315.0
+  hillshade_altitude: 30.0
+  hillshade_overview_levels: [2, 4, 8, 16, 32]
 
 # LAS classification colors in "#RRGGBB" format. Restart Terrain to apply.
 # See https://www.usgs.gov/ngp-standards-and-specifications/lidar-base-specification-tables

@@ -6,9 +6,9 @@ import unittest
 from unittest.mock import patch
 
 from viewer_config import (
-    SIDEBAR_SECTIONS, center_pick_backend, default_folder, ensure_folder_settings, folder_cache,
-    load_folder_settings, merge_settings, mesh_settings, read_settings,
-    satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
+    SIDEBAR_SECTIONS, center_pick_backend, default_folder, dem_folder, ensure_folder_settings,
+    folder_cache, hillshade_folder, load_folder_settings, merge_settings, mesh_settings,
+    read_settings, satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
 )
 
 
@@ -21,6 +21,18 @@ class ViewerConfigTests(unittest.TestCase):
         self.assertEqual(default_folder({'default_folder': '/tiles'}, settings), Path('/tiles'))
         with self.assertRaisesRegex(ValueError, 'default_folder'):
             default_folder({'default_folder': ''}, settings)
+
+    def test_dem_and_hillshade_folders(self):
+        settings = Path('/project/folder/settings.yaml')
+        self.assertIsNone(dem_folder({}, settings))
+        self.assertEqual(hillshade_folder({}, settings), Path('/project/folder/hillshades'))
+        for key, reader in (('dem_folder', dem_folder), ('hillshade_folder', hillshade_folder)):
+            self.assertIsNone(reader({key: None}, settings))
+            self.assertEqual(reader({key: 'out/'}, settings), Path('/project/folder/out'))
+            self.assertEqual(reader({key: '/qgis/out'}, settings), Path('/qgis/out'))
+            for value in ('', '   ', 123, ['out']):
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                    reader({key: value}, settings)
 
     def test_sidebar_order_and_expansion(self):
         config = Path('/viewer/settings.yaml')
@@ -78,6 +90,9 @@ class ViewerConfigTests(unittest.TestCase):
             {'min_sinkhole_area': -1},
             {'min_depth_for_colormap': 6.0, 'max_depth_for_colormap': 6.0},
             {'colormap': 'not_a_colormap'},
+            {'hillshade_z_factor': 0},
+            {'hillshade_altitude': 95},
+            {'hillshade_overview_levels': [1]},
             {'unknown': 1},
         ):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'sinkhole_extraction'):
@@ -199,6 +214,8 @@ class ViewerConfigTests(unittest.TestCase):
             folder_bad.mkdir()
 
             (folder_b / 'settings.yaml').write_text(
+                'dem_folder: qgis_dems/\n'
+                'hillshade_folder: qgis_hillshades/\n'
                 'point_size_px: 8\n'
                 'selection_radius_px: 15\n'
                 'satellite_cache_tile_distances: 4\n'
@@ -229,6 +246,9 @@ class ViewerConfigTests(unittest.TestCase):
                     window.open_folder(folder_b)
                     self.assertEqual((folder_b / 'settings.yaml').read_text(encoding='utf-8'), before_b)
                     self.assertEqual(window.viewport.keys.point_size, 8)
+                    self.assertEqual(window.viewport.keys.dem_folder, (folder_b / 'qgis_dems').resolve())
+                    self.assertEqual(window.viewport.keys.hillshade_folder,
+                                     (folder_b / 'qgis_hillshades').resolve())
                     self.assertEqual(window.viewport.point_size, 8)
                     self.assertEqual(window.sidebar.point_size.value(), 8)
                     self.assertEqual(window.viewport.keys.selection_radius, 15.0)
@@ -241,11 +261,27 @@ class ViewerConfigTests(unittest.TestCase):
                     self.assertIs(window.sidebar.body_layout.itemAt(0).widget(),
                                   window.sidebar.sections['navigation'])
 
-                    # Opening a folder with invalid settings reports an error and keeps folder_b active.
-                    window.open_folder(folder_bad)
+                    # Opening a folder with invalid settings shows a copyable modal error dialog and keeps folder_b active.
+                    from qt_viewer import QMessageBox, Qt
+                    shown = []
+
+                    def fake_exec(dialog):
+                        shown.append((dialog.windowTitle(), dialog.text(), dialog.textInteractionFlags()))
+                        return QMessageBox.StandardButton.Ok
+
+                    with patch.object(QMessageBox, 'exec', fake_exec):
+                        window.open_folder(folder_bad)
                     self.assertEqual(window.tile_directories, (folder_b.resolve(),))
                     self.assertEqual(window.viewport.keys.point_size, 8)
-                    self.assertIn('point_size_px', window.statusBar().currentMessage())
+                    self.assertEqual(window.viewport.keys.dem_folder, (folder_b / 'qgis_dems').resolve())
+                    self.assertEqual(window.viewport.keys.hillshade_folder,
+                                     (folder_b / 'qgis_hillshades').resolve())
+                    self.assertEqual(len(shown), 1)
+                    title, message, flags = shown[0]
+                    self.assertEqual(title, 'Could not open folder')
+                    self.assertIn('point_size_px', message)
+                    self.assertTrue(bool(flags & Qt.TextInteractionFlag.TextSelectableByMouse))
+                    self.assertTrue(bool(flags & Qt.TextInteractionFlag.TextSelectableByKeyboard))
                 finally:
                     window.close()
                     app.processEvents()

@@ -22,6 +22,10 @@ SINKHOLE_DEFAULTS = {
     'min_depth_for_colormap': 0.3,
     'max_depth_for_colormap': 6.0,
     'colormap': 'rainbow_4_reverse',
+    'hillshade_z_factor': 1.0,
+    'hillshade_azimuth': 315.0,
+    'hillshade_altitude': 30.0,
+    'hillshade_overview_levels': [2, 4, 8, 16, 32],
 }
 
 
@@ -99,6 +103,26 @@ def default_folder(content, path):
     return (path.resolve().parent / Path(value).expanduser()).resolve()
 
 
+def _optional_folder(content, path, key):
+    value = content.get(key)
+    if value is None:
+        return None
+    label = _source_label(path)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f'{label}: {key} must be a directory path or null.')
+    return (Path(path).resolve().parent / Path(value).expanduser()).resolve()
+
+
+def dem_folder(content, path):
+    return _optional_folder(content, path, 'dem_folder')
+
+
+def hillshade_folder(content, path):
+    if 'hillshade_folder' not in content:
+        return (Path(path).resolve().parent / 'hillshades').resolve()
+    return _optional_folder(content, path, 'hillshade_folder')
+
+
 def folder_cache(folder):
     return folder / '.cache' / 'full-resolution'
 
@@ -165,7 +189,7 @@ def sinkhole_settings(content, source):
     if not isinstance(values, dict) or values.keys() - SINKHOLE_DEFAULTS.keys():
         raise ValueError(f'{source}: sinkhole_extraction must contain only {", ".join(SINKHOLE_DEFAULTS)}.')
     result = {**SINKHOLE_DEFAULTS, **values}
-    for key in ('resolution', 'min_depth_for_colormap', 'max_depth_for_colormap'):
+    for key in ('resolution', 'min_depth_for_colormap', 'max_depth_for_colormap', 'hillshade_z_factor'):
         value = result[key]
         if type(value) not in (int, float) or not 0 < value <= sys.float_info.max:
             raise ValueError(f'{source}: sinkhole_extraction.{key} must be a finite positive number.')
@@ -178,6 +202,20 @@ def sinkhole_settings(content, source):
         if type(value) not in (int, float) or not 0 <= value <= sys.float_info.max:
             raise ValueError(f'{source}: sinkhole_extraction.{key} must be a finite non-negative number.')
         result[key] = float(value)
+    azimuth = result['hillshade_azimuth']
+    if type(azimuth) not in (int, float) or not math.isfinite(azimuth):
+        raise ValueError(f'{source}: sinkhole_extraction.hillshade_azimuth must be a finite number.')
+    result['hillshade_azimuth'] = float(azimuth)
+    altitude = result['hillshade_altitude']
+    if type(altitude) not in (int, float) or not 0.0 <= altitude <= 90.0:
+        raise ValueError(f'{source}: sinkhole_extraction.hillshade_altitude must be between 0 and 90.')
+    result['hillshade_altitude'] = float(altitude)
+    levels = result['hillshade_overview_levels']
+    if (not isinstance(levels, list)
+            or any(type(level) is not int or level < 2 for level in levels)):
+        raise ValueError(
+            f'{source}: sinkhole_extraction.hillshade_overview_levels must be a list of integers >= 2.')
+    result['hillshade_overview_levels'] = list(levels)
     classes = result['classifications']
     if (not isinstance(classes, list) or not classes
             or any(type(code) is not int or not 0 <= code <= 255 for code in classes)):

@@ -269,6 +269,14 @@ empty one with a comment pointing to the global [settings.yaml](settings.yaml).
   click picking continue to use Python/NumPy.
 - `class_colors` accepts quoted `"#RRGGBB"` colors for LAS class codes
   0–255. Omitted codes use fallback colors.
+- `dem_folder` (optional, unset by default; intended mainly for per-project
+  `settings.yaml` files) sets a directory where Terrain also exports
+  georeferenced Float32 GeoTIFF (`.tif`) DEMs when building DEMs, e.g. for
+  tools like QGIS. Relative paths are resolved from the `settings.yaml`
+  file's directory.
+- `hillshade_folder` (optional, unset by default) reserves a directory path
+  for hillshade output; relative paths resolve from the `settings.yaml`
+  file's directory (not yet used by the viewer).
 
 ## Build terrain meshes
 

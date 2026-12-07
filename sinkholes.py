@@ -1,6 +1,7 @@
 """Build a minimum-Z DEM, fill depressions, and extract sinkholes for a tile."""
 import argparse
 import ctypes
+from ctypes.util import find_library
 from functools import lru_cache
 import hashlib
 import json
@@ -15,6 +16,7 @@ import numpy as np
 
 from full_resolution import VERTEX
 from native_kernel import load_kernel
+from sinkhole_colormaps import depth_to_rgb
 from spatial_tiles import GRID, Blocks, block_ids
 from viewer_config import sinkhole_settings
 
@@ -167,12 +169,215 @@ def count_dem_triangles(valid_mask):
     return int(np.count_nonzero(quad_counts == 4) * 2 + np.count_nonzero(quad_counts == 3))
 
 
-def build_dem(vertices, info, settings, progress=lambda stage, done, total: None):
+@lru_cache(maxsize=1)
+def _gdal_library():
+    bundled = Path(sys.prefix) / 'lib/libgdal.so'
+    library = str(bundled) if bundled.is_file() else find_library('gdal')
+    if not library:
+        raise RuntimeError('GDAL library (libgdal) is unavailable for GeoTIFF export.')
+    lib = ctypes.CDLL(library)
+    lib.GDALAllRegister()
+    for name, restype, argtypes in [
+        ('GDALGetDriverByName', ctypes.c_void_p, [ctypes.c_char_p]),
+        ('GDALCreate', ctypes.c_void_p,
+         [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+          ctypes.c_int, ctypes.POINTER(ctypes.c_char_p)]),
+        ('GDALSetGeoTransform', ctypes.c_int, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_double)]),
+        ('GDALSetProjection', ctypes.c_int, [ctypes.c_void_p, ctypes.c_char_p]),
+        ('GDALGetRasterBand', ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_int]),
+        ('GDALSetRasterNoDataValue', ctypes.c_int, [ctypes.c_void_p, ctypes.c_double]),
+        ('GDALRasterIO', ctypes.c_int,
+         [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+          ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]),
+        ('GDALBuildOverviews', ctypes.c_int,
+         [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int),
+          ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_void_p, ctypes.c_void_p]),
+        ('GDALClose', ctypes.c_int, [ctypes.c_void_p]),
+    ]:
+        fn = getattr(lib, name)
+        fn.restype = restype
+        fn.argtypes = argtypes
+    return lib
+
+
+def write_geotiff(path, dem_z, x_min, y_min, resolution, origin, srs=None):
+    """Write a north-up Float32 GeoTIFF DEM in source world coordinates."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ny, nx = dem_z.shape
+    world_z = np.ascontiguousarray(
+        (dem_z[::-1, :].astype(np.float64) + float(origin[2])).astype(np.float32)
+    )
+    geotransform = (ctypes.c_double * 6)(
+        float(origin[0]) + float(x_min), float(resolution), 0.0,
+        float(origin[1]) + float(y_min) + ny * float(resolution), 0.0, -float(resolution),
+    )
+    wkt = ''
+    if isinstance(srs, dict):
+        wkt = srs.get('compoundwkt') or srs.get('horizontal') or srs.get('wkt') or ''
+
+    lib = _gdal_library()
+    driver = lib.GDALGetDriverByName(b'GTiff')
+    if not driver:
+        raise RuntimeError('GDAL GTiff driver is unavailable.')
+    options = (ctypes.c_char_p * 4)(b'COMPRESS=DEFLATE', b'TILED=YES', b'PREDICTOR=3', None)
+
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix='.tif-') as folder:
+        staged = Path(folder) / 'dem.tif'
+        dataset = lib.GDALCreate(driver, str(staged).encode('utf-8'), nx, ny, 1, 6, options)
+        if not dataset:
+            raise RuntimeError(f'GDAL could not create GeoTIFF at {path}.')
+        try:
+            if lib.GDALSetGeoTransform(dataset, geotransform) != 0:
+                raise RuntimeError(f'GDAL could not set GeoTransform for {path}.')
+            if wkt:
+                if lib.GDALSetProjection(dataset, wkt.encode('utf-8')) != 0:
+                    fallback = (srs.get('horizontal') or srs.get('wkt') or '') if isinstance(srs, dict) else ''
+                    if fallback and fallback != wkt:
+                        lib.GDALSetProjection(dataset, fallback.encode('utf-8'))
+            band = lib.GDALGetRasterBand(dataset, 1)
+            if not band:
+                raise RuntimeError(f'GDAL could not access raster band for {path}.')
+            if lib.GDALSetRasterNoDataValue(band, float('nan')) != 0:
+                raise RuntimeError(f'GDAL could not set NoData value for {path}.')
+            if lib.GDALRasterIO(band, 1, 0, 0, nx, ny, world_z.ctypes.data, nx, ny, 6, 0, 0) != 0:
+                raise RuntimeError(f'GDAL failed writing raster data for {path}.')
+        except Exception:
+            lib.GDALClose(dataset)
+            raise
+        if lib.GDALClose(dataset) != 0:
+            raise RuntimeError(f'GDAL failed closing GeoTIFF {path}.')
+        os.replace(staged, path)
+    return path
+
+
+def compute_hillshade(dem_z, dem_depth, resolution, settings):
+    """Compute a north-up RGB hillshade (Horn's method) with sinkholes colored by log depth."""
+    z_north = dem_z[::-1, :]
+    depth_north = dem_depth[::-1, :]
+    nodata = np.isnan(z_north)
+    z_filled = np.where(nodata, 0.0, z_north).astype(np.float64)
+    padded = np.pad(z_filled, 1, mode='edge')
+
+    a, b, c = padded[:-2, :-2], padded[:-2, 1:-1], padded[:-2, 2:]
+    d, f = padded[1:-1, :-2], padded[1:-1, 2:]
+    g, h, i = padded[2:, :-2], padded[2:, 1:-1], padded[2:, 2:]
+
+    z_factor = float(settings.get('hillshade_z_factor', 1.0))
+    cell_size = float(resolution)
+    dz_dx = ((c + 2.0 * f + i) - (a + 2.0 * d + g)) / (8.0 * cell_size) * z_factor
+    dz_dy = ((g + 2.0 * h + i) - (a + 2.0 * b + c)) / (8.0 * cell_size) * z_factor
+
+    zenith_rad = math.radians(90.0 - float(settings.get('hillshade_altitude', 30.0)))
+    azimuth_rad = math.radians(360.0 - float(settings.get('hillshade_azimuth', 315.0)) + 90.0)
+
+    slope_rad = np.arctan(np.hypot(dz_dx, dz_dy))
+    aspect_rad = np.arctan2(dz_dy, -dz_dx)
+    val = (math.cos(zenith_rad) * np.cos(slope_rad)
+           + math.sin(zenith_rad) * np.sin(slope_rad) * np.cos(azimuth_rad - aspect_rad))
+    shade = np.clip(255.0 * (val + 1.0) / 2.0, 0.0, 255.0).astype(np.uint8)
+    shade[nodata] = 0
+
+    rgb = np.repeat(shade[:, :, None], 3, axis=2)
+    sink_mask = (~nodata) & (depth_north > 0.0)
+    if np.any(sink_mask):
+        rgb[sink_mask] = depth_to_rgb(
+            depth_north[sink_mask],
+            settings['min_depth_for_colormap'],
+            settings['max_depth_for_colormap'],
+            settings['colormap'],
+        )
+    return rgb
+
+
+def write_hillshade_geotiff(path, rgb, x_min, y_min, resolution, origin, srs=None,
+                            overview_levels=(2, 4, 8, 16, 32)):
+    """Write a north-up 3-band uint8 RGB GeoTIFF hillshade with optional overviews."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ny, nx = rgb.shape[:2]
+    geotransform = (ctypes.c_double * 6)(
+        float(origin[0]) + float(x_min), float(resolution), 0.0,
+        float(origin[1]) + float(y_min) + ny * float(resolution), 0.0, -float(resolution),
+    )
+    wkt = ''
+    if isinstance(srs, dict):
+        wkt = srs.get('compoundwkt') or srs.get('horizontal') or srs.get('wkt') or ''
+
+    lib = _gdal_library()
+    driver = lib.GDALGetDriverByName(b'GTiff')
+    if not driver:
+        raise RuntimeError('GDAL GTiff driver is unavailable.')
+    options = (ctypes.c_char_p * 4)(b'COMPRESS=DEFLATE', b'TILED=YES', b'PHOTOMETRIC=RGB', None)
+
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix='.hillshade-') as folder:
+        staged = Path(folder) / 'hillshade.tif'
+        dataset = lib.GDALCreate(driver, str(staged).encode('utf-8'), nx, ny, 3, 1, options)
+        if not dataset:
+            raise RuntimeError(f'GDAL could not create hillshade GeoTIFF at {path}.')
+        try:
+            if lib.GDALSetGeoTransform(dataset, geotransform) != 0:
+                raise RuntimeError(f'GDAL could not set GeoTransform for {path}.')
+            if wkt:
+                if lib.GDALSetProjection(dataset, wkt.encode('utf-8')) != 0:
+                    fallback = (srs.get('horizontal') or srs.get('wkt') or '') if isinstance(srs, dict) else ''
+                    if fallback and fallback != wkt:
+                        lib.GDALSetProjection(dataset, fallback.encode('utf-8'))
+            for channel in range(3):
+                band = lib.GDALGetRasterBand(dataset, channel + 1)
+                if not band:
+                    raise RuntimeError(f'GDAL could not access raster band {channel + 1} for {path}.')
+                plane = np.ascontiguousarray(rgb[:, :, channel], dtype=np.uint8)
+                if lib.GDALRasterIO(band, 1, 0, 0, nx, ny, plane.ctypes.data, nx, ny, 1, 0, 0) != 0:
+                    raise RuntimeError(f'GDAL failed writing hillshade band {channel + 1} for {path}.')
+            levels = [int(level) for level in (overview_levels or ()) if int(level) >= 2]
+            if levels:
+                c_levels = (ctypes.c_int * len(levels))(*levels)
+                if lib.GDALBuildOverviews(dataset, b'AVERAGE', len(levels), c_levels, 0, None, None, None) != 0:
+                    raise RuntimeError(f'GDAL failed building overviews for {path}.')
+        except Exception:
+            lib.GDALClose(dataset)
+            raise
+        if lib.GDALClose(dataset) != 0:
+            raise RuntimeError(f'GDAL failed closing hillshade GeoTIFF {path}.')
+        os.replace(staged, path)
+    return path
+
+
+def build_hillshade(vertices, info, settings, hillshade_folder, progress=lambda stage, done, total: None,
+                    *, dem_folder=None, tile_name=None, srs=None):
+    """Ensure the tile's DEM exists and export a sinkhole-highlighted RGB hillshade GeoTIFF."""
+    target, sinkhole_count, triangle_count = build_dem(
+        vertices, info, settings, progress, dem_folder=dem_folder, tile_name=tile_name, srs=srs,
+    )
+    data = load_dem_data(target)
+    progress('Generating hillshade', 0, 0)
+    rgb = compute_hillshade(data['dem_z'], data['dem_depth'], data['resolution'], settings)
+    out_path = Path(hillshade_folder) / f'{tile_name or Path(vertices).stem}_hillshade.tif'
+    progress('Exporting hillshade GeoTIFF', 0, 0)
+    write_hillshade_geotiff(
+        out_path, rgb, data['x_min'], data['y_min'], data['resolution'], info['origin'],
+        srs=srs, overview_levels=settings.get('hillshade_overview_levels', (2, 4, 8, 16, 32)),
+    )
+    return target, sinkhole_count, triangle_count, out_path
+
+
+def build_dem(vertices, info, settings, progress=lambda stage, done, total: None,
+              *, dem_folder=None, tile_name=None, srs=None):
     """Build and cache a tile's DEM and sinkhole depth grid."""
     vertices = Path(vertices)
     target = dem_path(vertices, settings)
     cached = cached_dem(target)
     if cached is not None:
+        if dem_folder is not None:
+            tif_path = Path(dem_folder) / f'{tile_name or vertices.stem}.tif'
+            if not tif_path.is_file():
+                data = load_dem_data(target)
+                progress('Exporting GeoTIFF', 0, 0)
+                write_geotiff(
+                    tif_path, data['dem_z'], data['x_min'], data['y_min'],
+                    data['resolution'], info['origin'], srs=srs,
+                )
         return target, cached[0], cached[1]
 
     resolution = settings['resolution']
@@ -202,6 +407,10 @@ def build_dem(vertices, info, settings, progress=lambda stage, done, total: None
             triangle_count=np.int64(triangle_count),
         )
         os.replace(staged, target)
+    if dem_folder is not None:
+        tif_path = Path(dem_folder) / f'{tile_name or vertices.stem}.tif'
+        progress('Exporting GeoTIFF', 0, 0)
+        write_geotiff(tif_path, dem_z, x_min, y_min, resolution, info['origin'], srs=srs)
     return target, sinkhole_count, triangle_count
 
 
@@ -319,6 +528,10 @@ def main():
     parser.add_argument('vertices', type=Path)
     parser.add_argument('info')
     parser.add_argument('settings')
+    parser.add_argument('--dem-folder', type=Path)
+    parser.add_argument('--hillshade-folder', type=Path)
+    parser.add_argument('--tile-name')
+    parser.add_argument('--srs')
     args = parser.parse_args()
 
     def stop(signum, frame):
@@ -330,10 +543,22 @@ def main():
             print(json.dumps(dict(stage=stage, count=count, total=total)), flush=True)
 
         settings = sinkhole_settings({'sinkhole_extraction': json.loads(args.settings)}, 'Sinkhole extraction')
-        path, sinkhole_count, triangle_count = build_dem(
-            args.vertices, json.loads(args.info), settings, progress,
-        )
-        print(json.dumps(dict(dem=str(path), sinkholes=sinkhole_count, triangles=triangle_count)), flush=True)
+        srs = json.loads(args.srs) if args.srs else None
+        if args.hillshade_folder is not None:
+            path, sinkhole_count, triangle_count, hillshade_path = build_hillshade(
+                args.vertices, json.loads(args.info), settings, args.hillshade_folder, progress,
+                dem_folder=args.dem_folder, tile_name=args.tile_name, srs=srs,
+            )
+            print(json.dumps(dict(
+                dem=str(path), sinkholes=sinkhole_count, triangles=triangle_count,
+                hillshade=str(hillshade_path),
+            )), flush=True)
+        else:
+            path, sinkhole_count, triangle_count = build_dem(
+                args.vertices, json.loads(args.info), settings, progress,
+                dem_folder=args.dem_folder, tile_name=args.tile_name, srs=srs,
+            )
+            print(json.dumps(dict(dem=str(path), sinkholes=sinkhole_count, triangles=triangle_count)), flush=True)
     except Exception as error:
         print(json.dumps(dict(error=str(error))), flush=True)
         return 1

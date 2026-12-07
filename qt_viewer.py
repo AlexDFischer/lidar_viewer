@@ -68,8 +68,9 @@ from sinkholes import build_dem_mesh, cached_dem, dem_path, load_dem_data
 from tile_scene import ScenePicker, TileBounds, tile_contains_xy, tile_extents, tile_matrix
 from triangulation import available_cores, cached_mesh, mesh_path
 from viewer_config import (
-    center_pick_backend, default_folder, ensure_folder_settings, folder_cache, load_folder_settings,
-    mesh_settings, read_settings, satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
+    center_pick_backend, default_folder, dem_folder, ensure_folder_settings, folder_cache,
+    hillshade_folder, load_folder_settings, mesh_settings, read_settings,
+    satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
 )
 
 
@@ -138,6 +139,9 @@ class ViewerSettings:
         self.navigation_center_radius = self.read_radius(content, label, 'navigation_center_radius_px')
         self.center_pick_backend = center_pick_backend(content, label)
         self.default_folder = default_folder(content, path)
+        folder_base = Path(source) if source is not None and Path(source).is_absolute() else path
+        self.dem_folder = dem_folder(content, folder_base)
+        self.hillshade_folder = hillshade_folder(content, folder_base)
         self.point_size = content.get('point_size_px', DEFAULT_POINT_SIZE)
         if type(self.point_size) is not int or not 1 <= self.point_size <= self.MAX_POINT_SIZE:
             raise ValueError(f'{label}: point_size_px must be an integer from 1 to {self.MAX_POINT_SIZE}.')
@@ -1861,6 +1865,10 @@ class Sidebar(QScrollArea):
         self.build_dem_button.setEnabled(False)
         self.build_dem_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         dem_layout.addWidget(self.build_dem_button)
+        self.build_hillshade_button = QPushButton('Build hillshade')
+        self.build_hillshade_button.setEnabled(False)
+        self.build_hillshade_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        dem_layout.addWidget(self.build_hillshade_button)
         self.dem_tile = ElidedLabel()
         self.dem_tile.hide()
         dem_layout.addWidget(self.dem_tile)
@@ -2739,6 +2747,7 @@ class TerrainWindow(QMainWindow):
             self.dem_action.triggered.connect(self.toggle_dem)
             self.addAction(self.dem_action)
             self.sidebar.build_dem_button.clicked.connect(self.build_dem_or_toggle)
+            self.sidebar.build_hillshade_button.clicked.connect(self.build_hillshade)
             self.dem_prepare.progress.connect(self.sidebar.show_dem_status)
             self.dem_prepare.ready.connect(self.start_dem_worker)
             self.dem_prepare.failed.connect(self.dem_failed)
@@ -2877,6 +2886,13 @@ class TerrainWindow(QMainWindow):
             self.satellite.cache.max_tile_distances = keys.satellite_cache_tile_distances
             self.satellite.prune_cache()
 
+    def show_error_dialog(self, title, message):
+        dialog = QMessageBox(QMessageBox.Icon.Critical, title, message, QMessageBox.StandardButton.Ok, self)
+        dialog.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
+        dialog.exec()
+
     def open_folder(self, folder):
         nav = self.navigation_downloads
         dialog = self.download_dialog
@@ -2895,7 +2911,7 @@ class TerrainWindow(QMainWindow):
             cache = folder_cache(folder)
             cache.mkdir(parents=True, exist_ok=True)
         except (OSError, RuntimeError, ValueError) as error:
-            self.statusBar().showMessage(f'Could not open folder: {error}', 6000)
+            self.show_error_dialog('Could not open folder', str(error))
             return
         self.cancel_point_jump()
         self.reset_view_picks()
@@ -3371,6 +3387,13 @@ class TerrainWindow(QMainWindow):
                 f'DEM ready · {sinkhole_count:,} sinkholes' if tri_count else 'DEM has no triangles'
             )
             ready_dem.setEnabled(False)
+        build_hs = menu.addAction('Build hillshade')
+        build_hs.setEnabled(
+            self.dem_job is None and not self.loading and view.keys.hillshade_folder is not None
+        )
+        if view.keys.hillshade_folder is None:
+            build_hs.setToolTip('Set hillshade_folder in settings.yaml to export hillshades.')
+        build_hs.triggered.connect(lambda checked: self.build_tile_hillshade(path))
         menu.addSeparator()
         menu.addAction('Close tile', lambda: self.close_tile(path)).setEnabled(not self.loading)
 
@@ -3595,12 +3618,20 @@ class TerrainWindow(QMainWindow):
         dem_info = tile.get('dem')
         sinkhole_count = dem_info[1] if dem_info is not None else None
         tri_count = dem_info[2] if dem_info is not None else None
+        job_kind = job[3] if busy else None
         button = self.sidebar.build_dem_button
+        hs_button = self.sidebar.build_hillshade_button
         enabled = path is not None and not busy and tri_count != 0
+        hs_folder = view.keys.hillshade_folder
+        hs_enabled = path is not None and not busy and hs_folder is not None
         label = 'Build DEM'
+        hs_label = 'Build hillshade'
         status = ''
         if busy:
-            label = 'Building DEM…'
+            if job_kind == 'hillshade':
+                hs_label = 'Building hillshade…'
+            else:
+                label = 'Building DEM…'
             status = 'Preparing tile…'
         elif tri_count:
             label = 'Show points' if view.show_dem else 'Show DEM'
@@ -3625,6 +3656,16 @@ class TerrainWindow(QMainWindow):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
             button.unsetCursor()
+        hs_button.setText(hs_label)
+        hs_button.setEnabled(hs_enabled)
+        hs_button.setToolTip(
+            f'Export sinkhole hillshade GeoTIFF to {hs_folder}'
+            if hs_folder is not None else 'Set hillshade_folder in settings.yaml to export hillshades.'
+        )
+        if hs_enabled:
+            hs_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            hs_button.unsetCursor()
         self.sidebar.show_dem_status(status)
         display_path = job[1] if busy else path
         show_name = busy or (path is not None and len(view.tiles) > 1)
@@ -3653,11 +3694,19 @@ class TerrainWindow(QMainWindow):
             else:
                 self.build_tile_dem(path)
 
-    def build_tile_dem(self, path):
+    def build_hillshade(self):
+        path = self.mesh_target()
+        if path is not None:
+            self.build_tile_hillshade(path)
+
+    def build_tile_dem(self, path, *, kind='dem'):
         view = self.viewport
         if self.dem_job is not None or self.loading or path not in view.tiles:
             return
-        self.dem_job = view.tiles, path, None
+        if kind == 'hillshade' and view.keys.hillshade_folder is None:
+            self.show_toast('Set hillshade_folder in settings.yaml to export hillshades.')
+            return
+        self.dem_job = view.tiles, path, None, kind
         self.update_dem_panel()
         payload = view.tile_payload(path)
         if payload is None:
@@ -3665,27 +3714,42 @@ class TerrainWindow(QMainWindow):
         else:
             self.start_dem_worker(payload)
 
+    def build_tile_hillshade(self, path):
+        self.build_tile_dem(path, kind='hillshade')
+
     def start_dem_worker(self, payload):
-        scene, path, _ = self.dem_job
+        scene, path, _, kind = self.dem_job
         view = self.viewport
         if scene is not view.tiles or path not in scene or path != payload['path']:
             self.dem_job = None
             self.update_dem_panel()
             return
         vertices = Path(payload['vertices'])
-        self.dem_job = scene, path, vertices
-        self.sidebar.show_dem_status('Starting DEM worker…')
-        self.dem_loader.run_worker(sys.executable, [
+        self.dem_job = scene, path, vertices, kind
+        self.sidebar.show_dem_status('Starting hillshade worker…' if kind == 'hillshade' else 'Starting DEM worker…')
+        worker_args = [
             '-m', 'sinkholes', str(vertices),
             json.dumps(payload['info']), json.dumps(view.keys.sinkhole_settings),
-        ])
+        ]
+        needs_meta = False
+        if view.keys.dem_folder is not None:
+            worker_args.extend(['--dem-folder', str(view.keys.dem_folder)])
+            needs_meta = True
+        if kind == 'hillshade' and view.keys.hillshade_folder is not None:
+            worker_args.extend(['--hillshade-folder', str(view.keys.hillshade_folder)])
+            needs_meta = True
+        if needs_meta:
+            worker_args.extend(['--tile-name', Path(path).stem])
+            if payload.get('srs'):
+                worker_args.extend(['--srs', json.dumps(payload['srs'])])
+        self.dem_loader.run_worker(sys.executable, worker_args)
 
-    def dem_ready(self, _payload):
+    def dem_ready(self, payload):
         job, self.dem_job = self.dem_job, None
         view = self.viewport
         error = None
         if job is not None and job[0] is view.tiles and job[1] in view.tiles:
-            _, path, vertices = job
+            _, path, vertices, _ = job
             tile = view.tile_payload(path)
             if tile is None or tile['vertices'] == vertices:
                 if self.load_cached_dem(path, vertices) is None:
@@ -3694,14 +3758,19 @@ class TerrainWindow(QMainWindow):
         self.update_dem_panel()
         if error is not None:
             self.sidebar.show_dem_status(error)
+        elif isinstance(payload, dict) and payload.get('hillshade'):
+            out = Path(payload['hillshade'])
+            self.statusBar().showMessage(f'Saved hillshade to {out}', 6000)
+            self.show_toast(f'Saved {out.name}')
 
     def dem_failed(self, message):
         job, self.dem_job = self.dem_job, None
         self.update_dem_panel()
         if job is not None and job[0] is self.viewport.tiles and job[1] in self.viewport.tiles:
             name = Path(job[1]).name
+            kind = 'hillshade' if job[3] == 'hillshade' else 'DEM'
             self.sidebar.show_dem_status(f'{name}: {message}')
-            self.show_toast(f'Could not build the DEM for {name}.')
+            self.show_toast(f'Could not build the {kind} for {name}.')
 
     def dem_upload_failed(self, path, message):
         name = Path(path).name

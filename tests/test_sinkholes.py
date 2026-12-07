@@ -11,7 +11,7 @@ from full_resolution import VERTEX
 from lidar_classes import PALETTE
 from sinkhole_colormaps import colormap_rgb, depth_to_rgb
 from sinkholes import (
-    build_dem, build_dem_mesh, cached_dem, extract_sinkholes, fill_depressions,
+    build_dem, build_dem_mesh, cached_dem, compute_hillshade, extract_sinkholes, fill_depressions,
     load_dem_data,
 )
 from viewer_config import SINKHOLE_COLORMAPS, SINKHOLE_DEFAULTS
@@ -155,6 +155,129 @@ class SinkholeTests(unittest.TestCase):
             self.assertEqual(payload['sinkholes'], 1)
             self.assertEqual(payload['triangles'], 72)
             self.assertEqual(Path(payload['dem']), path)
+
+    def test_geotiff_export_to_dem_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            vertices_path = root / 'tile.bin'
+            dem_dir = root / 'qgis_dems'
+            # 4x3 grid (nx=4, ny=3) with a non-zero world origin and one NoData cell at (row=2, col=3).
+            pts_list = []
+            for row in range(3):
+                for col in range(4):
+                    if (row, col) == (2, 3):
+                        continue
+                    pts_list.append((col + 0.5, row + 0.5, float(row * 10 + col)))
+            pts = np.zeros(len(pts_list), dtype=VERTEX)
+            for i, (x, y, z) in enumerate(pts_list):
+                pts['xyz'][i] = (x, y, z)
+                pts['classification'][i] = 2
+            pts.tofile(vertices_path)
+
+            origin = [500_000.0, 3_500_000.0, 1000.0]
+            info = {
+                'count': len(pts),
+                'origin': origin,
+                'bounds': [origin[0], origin[1], origin[2],
+                           origin[0] + 4.0, origin[1] + 3.0, origin[2] + 23.0],
+            }
+            srs = {'horizontal': 'EPSG:32613'}
+
+            # Build DEM cache without dem_folder first, then export via CLI with --dem-folder (cache hit path).
+            build_dem(vertices_path, info, SINKHOLE_DEFAULTS)
+            self.assertFalse(dem_dir.exists())
+
+            viewer_dir = Path(__file__).resolve().parents[1]
+            subprocess.run(
+                [sys.executable, '-m', 'sinkholes', str(vertices_path),
+                 json.dumps(info), json.dumps(SINKHOLE_DEFAULTS),
+                 '--dem-folder', str(dem_dir), '--tile-name', 'USGS_tile_01',
+                 '--srs', json.dumps(srs)],
+                cwd=viewer_dir, capture_output=True, text=True, check=True,
+            )
+            tif = dem_dir / 'USGS_tile_01.tif'
+            self.assertTrue(tif.is_file())
+
+            gdalinfo = Path(sys.prefix) / 'bin/gdalinfo'
+            if gdalinfo.is_file():
+                meta = json.loads(subprocess.run(
+                    [str(gdalinfo), '-json', '-stats', str(tif)],
+                    capture_output=True, text=True, check=True,
+                ).stdout)
+                self.assertEqual(meta['size'], [4, 3])
+                self.assertEqual(meta['geoTransform'], [500_000.0, 1.0, 0.0, 3_500_003.0, 0.0, -1.0])
+                self.assertIn('UTM zone 13N', meta['coordinateSystem']['wkt'])
+                band = meta['bands'][0]
+                self.assertEqual(band['type'], 'Float32')
+                self.assertEqual(band['minimum'], 1000.0)
+                self.assertEqual(band['maximum'], 1022.0)
+
+    def test_hillshade_generation_and_geotiff_export(self):
+        dem_z = np.full((7, 7), 10.0, dtype=np.float32)
+        dem_z[3, 3] = 7.0
+        dem_z[0, 0] = np.nan
+        dem_depth = np.zeros_like(dem_z)
+        dem_depth[3, 3] = 3.0
+
+        rgb = compute_hillshade(dem_z, dem_depth, 1.0, SINKHOLE_DEFAULTS)
+        self.assertEqual(rgb.shape, (7, 7, 3))
+        self.assertEqual(rgb.dtype, np.uint8)
+        # Center sinkhole pixel is color-coded by log depth (3.0m).
+        expected_sink = depth_to_rgb([3.0], 0.3, 6.0, 'rainbow_4_reverse')[0]
+        np.testing.assert_array_equal(rgb[3, 3], expected_sink)
+        # NoData pixel (row=0 in south-up -> row=6 in north-up) is black.
+        np.testing.assert_array_equal(rgb[6, 0], [0, 0, 0])
+        # Flat non-sinkhole pixel is grayscale (R == G == B > 0).
+        self.assertEqual(int(rgb[0, 6, 0]), int(rgb[0, 6, 1]))
+        self.assertEqual(int(rgb[0, 6, 1]), int(rgb[0, 6, 2]))
+        self.assertGreater(int(rgb[0, 6, 0]), 0)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            vertices_path = root / 'tile.bin'
+            hs_dir = root / 'hillshades'
+            xs, ys = np.meshgrid(np.arange(7, dtype=np.float32) + 0.5, np.arange(7, dtype=np.float32) + 0.5)
+            zs = np.full_like(xs, 10.0)
+            zs[3, 3] = 7.0
+            pts = np.zeros(xs.size, dtype=VERTEX)
+            pts['xyz'][:, 0] = xs.ravel()
+            pts['xyz'][:, 1] = ys.ravel()
+            pts['xyz'][:, 2] = zs.ravel()
+            pts['classification'] = 2
+            pts.tofile(vertices_path)
+
+            origin = [500_000.0, 3_500_000.0, 1000.0]
+            info = {
+                'count': len(pts),
+                'origin': origin,
+                'bounds': [origin[0], origin[1], origin[2] + 7.0,
+                           origin[0] + 7.0, origin[1] + 7.0, origin[2] + 10.0],
+            }
+            srs = {'horizontal': 'EPSG:32613'}
+            viewer_dir = Path(__file__).resolve().parents[1]
+            result = subprocess.run(
+                [sys.executable, '-m', 'sinkholes', str(vertices_path),
+                 json.dumps(info), json.dumps(SINKHOLE_DEFAULTS),
+                 '--hillshade-folder', str(hs_dir), '--tile-name', 'USGS_tile_02',
+                 '--srs', json.dumps(srs)],
+                cwd=viewer_dir, capture_output=True, text=True, check=True,
+            )
+            payload = json.loads(result.stdout.strip().splitlines()[-1])
+            tif = Path(payload['hillshade'])
+            self.assertEqual(tif, hs_dir / 'USGS_tile_02_hillshade.tif')
+            self.assertTrue(tif.is_file())
+
+            gdalinfo = Path(sys.prefix) / 'bin/gdalinfo'
+            if gdalinfo.is_file():
+                meta = json.loads(subprocess.run(
+                    [str(gdalinfo), '-json', str(tif)],
+                    capture_output=True, text=True, check=True,
+                ).stdout)
+                self.assertEqual(meta['size'], [7, 7])
+                self.assertEqual(meta['geoTransform'], [500_000.0, 1.0, 0.0, 3_500_007.0, 0.0, -1.0])
+                self.assertEqual(len(meta['bands']), 3)
+                self.assertTrue(all(band['type'] == 'Byte' for band in meta['bands']))
+                self.assertIn('UTM zone 13N', meta['coordinateSystem']['wkt'])
 
 
 if __name__ == '__main__':
