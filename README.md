@@ -171,9 +171,9 @@ SDL2 and OpenGL. The launcher's fallback search includes
 
 | Control | Action |
 | --- | --- |
-| **W / S**, scroll wheel | Move toward or away from what you are looking at, including elevation changes when the camera is tilted. |
-| **R / F** | Move forward or backward at a fixed elevation. In top view, R moves toward the top of the screen. |
-| **A / D**, **T / G** | Strafe left or right, or move straight up or down. |
+| **T / G**, scroll wheel | Move toward or away from what you are looking at, including elevation changes when the camera is tilted. |
+| **W / S** | Move forward or backward at a fixed elevation. In top view, W moves toward the top of the screen. |
+| **A / D**, **R / F** | Strafe left or right, or move straight up or down. |
 | **Arrow keys**, left-drag | Rotate the view. **Ctrl+R** toggles whether the arrow keys orbit around the center point. |
 | Right-drag | Pan by moving the camera. |
 | **Home**, **Shift+T** | Fit the first opened tile in 3D or from directly above. |
