@@ -123,6 +123,10 @@ def hillshade_folder(content, path):
     return _optional_folder(content, path, 'hillshade_folder')
 
 
+def hillshade_script(content, path):
+    return _optional_folder(content, path, 'hillshade_script')
+
+
 def folder_cache(folder):
     return folder / '.cache' / 'full-resolution'
 

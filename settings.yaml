@@ -13,6 +13,15 @@ dem_folder: null
 # the settings.yaml file's directory. Set to null to disable hillshade export.
 hillshade_folder: hillshades/
 
+# Optional path to a Python script run automatically after Build hillshade
+# exports a GeoTIFF (for example, to add it to a QGIS project). Terrain invokes
+# the script with the new .tif file path as its argument using QGIS's Python
+# environment. Copy examples/add_hillshade_to_qgis.py, edit the ALL_CAPS
+# constants at the top (QGIS_PROJECT_FILE, HILLSHADES_GROUP, etc.), and point
+# hillshade_script to your copy. Relative paths resolve from the settings.yaml
+# file's directory. Set to null to disable.
+hillshade_script: null
+
 # Listed top to bottom. Set expanded to false to start a section collapsed.
 # Restart Terrain to apply changes. Omitted sections follow in their default order.
 sidebar_sections:

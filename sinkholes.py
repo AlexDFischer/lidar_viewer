@@ -3,12 +3,14 @@ import argparse
 import ctypes
 from ctypes.util import find_library
 from functools import lru_cache
+import glob
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import tempfile
 
@@ -362,6 +364,71 @@ def build_hillshade(vertices, info, settings, hillshade_folder, progress=lambda 
     return target, sinkhole_count, triangle_count, out_path
 
 
+def find_qgis_python_executable():
+    """Return the system/QGIS Python executable so QGIS scripts avoid Pixi's interpreter."""
+    if sys.platform == 'linux':
+        for qgis_dir in ('/usr/share/qgis/python', '/usr/lib/python3/dist-packages', '/usr/lib/qgis/python'):
+            if os.path.isdir(qgis_dir) and os.path.isfile('/usr/bin/python3'):
+                return '/usr/bin/python3'
+        if os.path.isfile('/usr/bin/python3'):
+            return '/usr/bin/python3'
+    elif sys.platform == 'darwin':
+        for app_dir in ('/Applications/QGIS.app', '/Applications/QGIS-LTR.app'):
+            candidate = Path(app_dir) / 'Contents/MacOS/bin/python3'
+            if candidate.is_file():
+                return str(candidate)
+    elif sys.platform == 'win32':
+        matches = sorted(glob.glob(r'C:/Program Files/QGIS */apps/Python*/python.exe'), reverse=True)
+        if matches:
+            return matches[0]
+    return sys.executable
+
+
+def sanitized_qgis_env(base_env=None):
+    """Strip Pixi/conda variables so QGIS's Python does not load Pixi's GDAL/PROJ/Qt libs."""
+    env = dict(os.environ if base_env is None else base_env)
+    for key in (
+        'LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH', 'GDAL_DATA', 'GDAL_DRIVER_PATH',
+        'PROJ_DATA', 'PROJ_LIB', 'PYTHONPATH', 'PYTHONHOME',
+        'CONDA_PREFIX', 'CONDA_DEFAULT_ENV', 'CONDA_SHLVL',
+        'PIXI_ENVIRONMENT_NAME', 'PIXI_PROJECT_ROOT', 'PIXI_IN_SHELL',
+    ):
+        env.pop(key, None)
+
+    prefix_bin = str((Path(sys.prefix) / 'bin').resolve())
+    if 'PATH' in env:
+        parts = [part for part in env['PATH'].split(os.pathsep) if part and part != prefix_bin]
+        env['PATH'] = os.pathsep.join(parts)
+
+    if sys.platform == 'linux':
+        grass_libs = sorted(glob.glob('/usr/lib/grass*/lib'))
+        if grass_libs:
+            env['LD_LIBRARY_PATH'] = grass_libs[-1]
+        env['GDAL_DRIVER_PATH'] = ''
+    return env
+
+
+def run_hillshade_script(script_path, hillshade_path, *, python_executable=None):
+    """Run the user-configured post-hillshade Python script with the new GeoTIFF path."""
+    script = Path(script_path)
+    if not script.is_file():
+        raise RuntimeError(f'Hillshade script not found: {script}')
+    python_exe = python_executable or find_qgis_python_executable()
+    result = subprocess.run(
+        [python_exe, str(script), str(hillshade_path)],
+        env=sanitized_qgis_env(),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        details = (result.stderr or result.stdout or '').strip()
+        raise RuntimeError(
+            f'Hillshade script {script.name} failed (exit {result.returncode})'
+            + (f': {details}' if details else '.')
+        )
+    return result
+
+
 def build_dem(vertices, info, settings, progress=lambda stage, done, total: None,
               *, dem_folder=None, tile_name=None, srs=None):
     """Build and cache a tile's DEM and sinkhole depth grid."""
@@ -530,6 +597,7 @@ def main():
     parser.add_argument('settings')
     parser.add_argument('--dem-folder', type=Path)
     parser.add_argument('--hillshade-folder', type=Path)
+    parser.add_argument('--hillshade-script', type=Path)
     parser.add_argument('--tile-name')
     parser.add_argument('--srs')
     args = parser.parse_args()
@@ -549,10 +617,15 @@ def main():
                 args.vertices, json.loads(args.info), settings, args.hillshade_folder, progress,
                 dem_folder=args.dem_folder, tile_name=args.tile_name, srs=srs,
             )
-            print(json.dumps(dict(
+            payload = dict(
                 dem=str(path), sinkholes=sinkhole_count, triangles=triangle_count,
                 hillshade=str(hillshade_path),
-            )), flush=True)
+            )
+            if args.hillshade_script is not None:
+                progress('Running hillshade script', 0, 0)
+                run_hillshade_script(args.hillshade_script, hillshade_path)
+                payload['hillshade_script'] = str(args.hillshade_script)
+            print(json.dumps(payload), flush=True)
         else:
             path, sinkhole_count, triangle_count = build_dem(
                 args.vertices, json.loads(args.info), settings, progress,

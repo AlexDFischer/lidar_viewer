@@ -12,7 +12,7 @@ from lidar_classes import PALETTE
 from sinkhole_colormaps import colormap_rgb, depth_to_rgb
 from sinkholes import (
     build_dem, build_dem_mesh, cached_dem, compute_hillshade, extract_sinkholes, fill_depressions,
-    load_dem_data,
+    load_dem_data, run_hillshade_script, sanitized_qgis_env,
 )
 from viewer_config import SINKHOLE_COLORMAPS, SINKHOLE_DEFAULTS
 
@@ -278,6 +278,48 @@ class SinkholeTests(unittest.TestCase):
                 self.assertEqual(len(meta['bands']), 3)
                 self.assertTrue(all(band['type'] == 'Byte' for band in meta['bands']))
                 self.assertIn('UTM zone 13N', meta['coordinateSystem']['wkt'])
+
+    def test_hillshade_script_execution_and_sanitized_env(self):
+        env = sanitized_qgis_env({
+            'PATH': f'{Path(sys.prefix) / "bin"}:/usr/bin:/bin',
+            'LD_LIBRARY_PATH': '/conda/lib',
+            'GDAL_DATA': '/conda/share/gdal',
+            'PROJ_LIB': '/conda/share/proj',
+            'PYTHONPATH': '/conda/python',
+            'CONDA_PREFIX': '/conda',
+            'HOME': '/home/tester',
+        })
+        self.assertNotIn('GDAL_DATA', env)
+        self.assertNotIn('PROJ_LIB', env)
+        self.assertNotIn('PYTHONPATH', env)
+        self.assertNotIn('CONDA_PREFIX', env)
+        self.assertNotIn(str((Path(sys.prefix) / 'bin').resolve()), env['PATH'])
+        self.assertEqual(env['HOME'], '/home/tester')
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            record = root / 'received.txt'
+            script = root / 'post.py'
+            script.write_text(
+                f'import pathlib, sys\npathlib.Path({str(record)!r}).write_text(sys.argv[1], encoding="utf-8")\n',
+                encoding='utf-8',
+            )
+            fake_tif = root / 'tile_hillshade.tif'
+            fake_tif.write_bytes(b'tif')
+            run_hillshade_script(script, fake_tif, python_executable=sys.executable)
+            self.assertEqual(record.read_text(encoding='utf-8'), str(fake_tif))
+
+            failing = root / 'fail.py'
+            failing.write_text('import sys\nsys.exit("boom")\n', encoding='utf-8')
+            with self.assertRaisesRegex(RuntimeError, 'boom'):
+                run_hillshade_script(failing, fake_tif, python_executable=sys.executable)
+
+        # Verify the example QGIS script compiles cleanly and defines the expected ALL_CAPS constants.
+        example = Path(__file__).resolve().parents[1] / 'examples' / 'add_hillshade_to_qgis.py'
+        source = example.read_text(encoding='utf-8')
+        compile(source, str(example), 'exec')
+        self.assertIn('QGIS_PROJECT_FILE', source)
+        self.assertIn('HILLSHADES_GROUP', source)
 
 
 if __name__ == '__main__':

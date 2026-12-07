@@ -69,7 +69,7 @@ from tile_scene import ScenePicker, TileBounds, tile_contains_xy, tile_extents, 
 from triangulation import available_cores, cached_mesh, mesh_path
 from viewer_config import (
     center_pick_backend, default_folder, dem_folder, ensure_folder_settings, folder_cache,
-    hillshade_folder, load_folder_settings, mesh_settings, read_settings,
+    hillshade_folder, hillshade_script, load_folder_settings, mesh_settings, read_settings,
     satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
 )
 
@@ -142,6 +142,7 @@ class ViewerSettings:
         folder_base = Path(source) if source is not None and Path(source).is_absolute() else path
         self.dem_folder = dem_folder(content, folder_base)
         self.hillshade_folder = hillshade_folder(content, folder_base)
+        self.hillshade_script = hillshade_script(content, folder_base)
         self.point_size = content.get('point_size_px', DEFAULT_POINT_SIZE)
         if type(self.point_size) is not int or not 1 <= self.point_size <= self.MAX_POINT_SIZE:
             raise ValueError(f'{label}: point_size_px must be an integer from 1 to {self.MAX_POINT_SIZE}.')
@@ -3737,6 +3738,8 @@ class TerrainWindow(QMainWindow):
             needs_meta = True
         if kind == 'hillshade' and view.keys.hillshade_folder is not None:
             worker_args.extend(['--hillshade-folder', str(view.keys.hillshade_folder)])
+            if view.keys.hillshade_script is not None:
+                worker_args.extend(['--hillshade-script', str(view.keys.hillshade_script)])
             needs_meta = True
         if needs_meta:
             worker_args.extend(['--tile-name', Path(path).stem])
@@ -3760,8 +3763,13 @@ class TerrainWindow(QMainWindow):
             self.sidebar.show_dem_status(error)
         elif isinstance(payload, dict) and payload.get('hillshade'):
             out = Path(payload['hillshade'])
-            self.statusBar().showMessage(f'Saved hillshade to {out}', 6000)
-            self.show_toast(f'Saved {out.name}')
+            if payload.get('hillshade_script'):
+                script_name = Path(payload['hillshade_script']).name
+                self.statusBar().showMessage(f'Saved hillshade to {out} and ran {script_name}', 6000)
+                self.show_toast(f'Saved {out.name} and ran {script_name}')
+            else:
+                self.statusBar().showMessage(f'Saved hillshade to {out}', 6000)
+                self.show_toast(f'Saved {out.name}')
 
     def dem_failed(self, message):
         job, self.dem_job = self.dem_job, None

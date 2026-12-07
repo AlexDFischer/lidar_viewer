@@ -7,8 +7,9 @@ from unittest.mock import patch
 
 from viewer_config import (
     SIDEBAR_SECTIONS, center_pick_backend, default_folder, dem_folder, ensure_folder_settings,
-    folder_cache, hillshade_folder, load_folder_settings, merge_settings, mesh_settings,
-    read_settings, satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
+    folder_cache, hillshade_folder, hillshade_script, load_folder_settings, merge_settings,
+    mesh_settings, read_settings, satellite_cache_tile_distances, sidebar_sections,
+    sinkhole_settings,
 )
 
 
@@ -26,7 +27,9 @@ class ViewerConfigTests(unittest.TestCase):
         settings = Path('/project/folder/settings.yaml')
         self.assertIsNone(dem_folder({}, settings))
         self.assertEqual(hillshade_folder({}, settings), Path('/project/folder/hillshades'))
-        for key, reader in (('dem_folder', dem_folder), ('hillshade_folder', hillshade_folder)):
+        self.assertIsNone(hillshade_script({}, settings))
+        for key, reader in (('dem_folder', dem_folder), ('hillshade_folder', hillshade_folder),
+                            ('hillshade_script', hillshade_script)):
             self.assertIsNone(reader({key: None}, settings))
             self.assertEqual(reader({key: 'out/'}, settings), Path('/project/folder/out'))
             self.assertEqual(reader({key: '/qgis/out'}, settings), Path('/qgis/out'))
