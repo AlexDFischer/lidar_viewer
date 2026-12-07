@@ -1,0 +1,20 @@
+[workspace]
+name = "terrain-viewer"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+python = "3.13.*"
+numpy = "*"
+pyyaml = "*"
+scipy = "*"
+pyqt6 = ">=6.8,<7"
+qt6-wayland = "*"
+python-pdal = ">=3.5.3,<4"
+libpdal-core = ">=2.10,<3"
+proj = ">=9,<10"
+sdl2 = ">=2,<3"
+
+[tasks]
+terrain = { cmd = "env -u POINT_CLOUD_PDAL_PYTHON python -m native_viewer" }
+test-viewer = { cmd = "python -m unittest discover -s tests" }

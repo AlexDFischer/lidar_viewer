@@ -1,0 +1,124 @@
+# Startup project folder. Relative paths are resolved from the repository root.
+# File → Open folder switches folders for the current session.
+default_folder: downloads/
+
+# Listed top to bottom. Set expanded to false to start a section collapsed.
+# Restart Terrain to apply changes. Omitted sections follow in their default order.
+sidebar_sections:
+  - {section: classifications, expanded: true}
+  - {section: tile_overview, expanded: true}
+  - {section: coordinates, expanded: true}
+  - {section: jump_to_point, expanded: true}
+  - {section: selected_point, expanded: true}
+  - {section: triangulation, expanded: true}
+  - {section: navigation, expanded: true}
+
+# Use Qt shortcut names such as "W", "Up", "Shift+T", or "Ctrl+O".
+# Restart Terrain after editing. Each action needs a distinct binding.
+keys:
+  forward: "W"
+  backward: "S"
+  horizontal_forward: "R"
+  horizontal_backward: "F"
+  strafe_left: "A"
+  strafe_right: "D"
+  rise: "T"
+  descend: "G"
+  look_left: "Left"
+  look_right: "Right"
+  look_up: "Up"
+  look_down: "Down"
+  fit_view: "Home"
+  top_view: "Shift+T"
+  cycle_colors: "C"
+  ground_only: "Shift+G"
+  cycle_point_size: "P"
+  open_file: "Ctrl+O"
+  open_folder: "Ctrl+Shift+O"
+  copy_coordinate: "Ctrl+C"
+  jump_to_point: "Ctrl+K"
+  toggle_orbit: "Ctrl+R"
+  toggle_faces: "Ctrl+F"
+  toggle_satellite: "Ctrl+G"
+  close: "Esc"
+
+# Maximum distance from a left click to a point in screen pixels.
+selection_radius_px: 10
+
+# Startup diameter of the circles in Points view, in screen pixels (1 to 64).
+point_size_px: 3
+
+# Prefer the nearest return to the vantage within this many pixels of screen center.
+navigation_center_radius_px: 10
+
+# auto uses the compiled center picker when available and otherwise uses NumPy.
+# python always uses the Python/NumPy picker. Restart Terrain after changing this.
+center_pick_backend: auto
+
+# Maximum horizontal (XY) distance in Google Maps tile edge lengths from the
+# camera to a cached tile's center before the image is evicted from memory.
+satellite_cache_tile_distances: 10
+
+# Terrain builds candidate triangles in XY, using the lowest measured Z when
+# returns share the same XY. LAS classification plays no role. The first
+# pass tests full 3D edge lengths. The second can add steep triangles that
+# pass the same limits in XY, touch an open edge, and leave at most two
+# faces on every edge when adding steep faces.
+# Restart Terrain after editing. Each combination of settings has its own cache.
+triangulation:
+  # Hard upper limit on each edge's 3D length in pass 1 and horizontal
+  # length in pass 2. Pass 2 can bridge large Z changes over short XY spans.
+  # Terrain uses the source XYZ numbers directly. On a meter-based tile,
+  # 2.0 means 2 meters. On a foot-based tile, it means 2 feet.
+  # Lower this to leave wider gaps open and restrict the horizontal reach
+  # of cliff faces. Raise it to allow wider spans, subject to the local test.
+  max_edge_length: 2.0
+
+  # Local limit = this multiplier times the smaller of the two endpoints'
+  # spacing estimates. Terrain compares that limit to the edge's 3D length
+  # on the first pass and its horizontal length on the steep-face pass.
+  # For example, if the endpoints have spacings of 0.25 and 0.40 meters,
+  # 1.8 allows an edge up to 0.45 meters, provided it also passes the hard cap.
+  # Use 1.0 or higher. Lower values leave more gaps, especially where a dense
+  # patch borders a sparse patch. Raise this first if small gaps are too common
+  # and you want to keep the same maximum span.
+  edge_spacing_ratio: 20
+
+  # Positive integer. At each endpoint, Terrain measures XY distances to
+  # this many nearest distinct XY positions (excluding the endpoint) and
+  # takes their median. With 6 neighbors, that's the mean of the 3rd and 4th
+  # nearest distances. Distances beyond max_edge_length / edge_spacing_ratio,
+  # including missing neighbors in sparse areas, count as that limit because
+  # larger distances would only allow edges the hard cap already rejects.
+  # Smaller counts react more strongly to tight clusters and favor shorter
+  # edges. Larger counts measure spacing over a wider area and can fill more
+  # small gaps, up to the hard cap.
+  spacing_neighbors: 6
+
+# LAS classification colors in "#RRGGBB" format. Restart Terrain to apply.
+# See https://www.usgs.gov/ngp-standards-and-specifications/lidar-base-specification-tables
+# Add any code from 0 to 255. Omitted codes keep their default colors.
+class_colors:
+  0: "#a2afb8"   # Never classified
+  1: "#c4ced8"   # Unclassified
+  2: "#895129"   # Ground
+  3: "#a3d891"   # Low vegetation
+  4: "#66ca82"   # Medium vegetation
+  5: "#218f6a"   # High vegetation
+  6: "#e78e81"   # Building
+  7: "#f45c86"   # Low noise
+  8: "#81bfd1"   # Model key point in legacy files
+  9: "#569be2"   # Water
+  10: "#c49dd9"  # Rail
+  11: "#aaa7a1"  # Road surface
+  12: "#a099d7"  # Overlap in legacy files
+  13: "#efce66"  # Wire guard
+  14: "#ffa34f"  # Wire conductor
+  15: "#bd7c4c"  # Transmission tower
+  16: "#ee749e"  # Wire connector
+  17: "#8d98e7"  # Bridge deck
+  18: "#ca3869"  # High noise
+  19: "#ff6940"  # Overhead structure
+  20: "#a98b61"  # Ignored ground
+  21: "#e4f4ff"  # Snow
+  22: "#bd83fa"  # Temporal exclusion
