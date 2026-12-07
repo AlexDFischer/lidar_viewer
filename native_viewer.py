@@ -174,19 +174,25 @@ void main() {
 DEM_VERTEX_SHADER = b'''#version 120
 attribute vec3 xyz;
 attribute vec4 color;
+attribute float depth;
 uniform mat4 camera;
 varying vec3 position;
 varying vec3 faceColor;
+varying float vDepth;
 void main() {
     position = xyz;
     faceColor = color.rgb;
+    vDepth = depth;
     gl_Position = camera * vec4(xyz, 1.0);
 }
 '''
 DEM_FRAGMENT_SHADER = b'''#version 120
 varying vec3 position;
 varying vec3 faceColor;
+varying float vDepth;
 uniform vec3 groundLimit;
+uniform vec3 depthLogParams;
+uniform sampler2D depthPalette;
 void main() {
     vec3 normal = normalize(cross(dFdx(position), dFdy(position)));
     vec2 offset = position.xy - groundLimit.xy;
@@ -195,7 +201,12 @@ void main() {
     if (normal.z < 0.0)
         normal = -normal;
     float shade = 0.32 + 0.68 * max(0.0, dot(normal, normalize(vec3(-0.45, 0.55, 0.75))));
-    gl_FragColor = vec4(shade * faceColor, 1.0);
+    vec3 baseColor = faceColor;
+    if (vDepth > 0.0) {
+        float t = clamp((log(max(vDepth, depthLogParams.x)) - depthLogParams.y) * depthLogParams.z, 0.0, 1.0);
+        baseColor = texture2D(depthPalette, vec2((t * 255.0 + 0.5) / 256.0, 0.5)).rgb;
+    }
+    gl_FragColor = vec4(shade * baseColor, 1.0);
 }
 '''
 
@@ -272,9 +283,11 @@ class Renderer:
         self.mesh_buffer = C.c_uint()
         self.mesh_program = 0
         self.dem_buffer = C.c_uint()
+        self.dem_palette = C.c_uint()
         self.dem_program = 0
         self.dem_blocks = None
         self.dem_count = 0
+        self.dem_depth_params = (0.3, math.log(0.3), 1.0 / (math.log(6.0) - math.log(0.3)))
         self.satellite_textures = [C.c_uint(), C.c_uint(), C.c_uint()]
         self.satellite_layers = [None, None, None]
         self.filter_classes = False
@@ -439,14 +452,35 @@ class Renderer:
         self.mesh_buffer = buffer
         self.mesh_blocks = blocks
 
-    def upload_dem(self, vertices, triangle_count, blocks):
+    def upload_dem(self, vertices, triangle_count, blocks, colormap_rgb, min_depth, max_depth):
         if not self.dem_program:
             self.dem_program = self.compile_program(
                 DEM_VERTEX_SHADER, DEM_FRAGMENT_SHADER,
-                locations=((b'xyz', self.attributes[0][0]), (b'color', self.attributes[1][0])),
+                locations=((b'xyz', self.attributes[0][0]),
+                           (b'color', self.attributes[1][0]),
+                           (b'depth', self.attributes[2][0])),
             )
             self.dem_camera = self.GetUniformLocation(self.dem_program, b'camera')
             self.dem_ground_limit = self.GetUniformLocation(self.dem_program, b'groundLimit')
+            self.dem_depth_uniform = self.GetUniformLocation(self.dem_program, b'depthLogParams')
+            self.UseProgram(self.dem_program)
+            self.Uniform1i(self.GetUniformLocation(self.dem_program, b'depthPalette'), 4)
+        rgba = np.empty((256, 4), dtype=np.uint8)
+        rgba[:, :3] = np.asarray(colormap_rgb, dtype=np.uint8).reshape(256, 3)
+        rgba[:, 3] = 255
+        if not self.dem_palette.value:
+            self.GenTextures(1, C.byref(self.dem_palette))
+        self.ActiveTexture(0x84c4)  # GL_TEXTURE4
+        self.BindTexture(0x0de1, self.dem_palette)
+        for parameter, value in ((0x2801, 0x2601), (0x2800, 0x2601), (0x2802, 0x812f), (0x2803, 0x812f)):
+            self.TexParameteri(0x0de1, parameter, value)
+        self.TexImage2D(0x0de1, 0, 0x1908, 256, 1, 0, 0x1908, 0x1401, rgba.ctypes.data)
+        self.ActiveTexture(0x84c0)
+        self.check_error('DEM depth palette upload')
+        log_min = math.log(float(min_depth))
+        log_span = math.log(float(max_depth)) - log_min
+        self.dem_depth_params = (float(min_depth), log_min, 1.0 / log_span)
+
         vertices = np.ascontiguousarray(vertices)
         buffer = C.c_uint()
         self.GenBuffers(1, C.byref(buffer))
@@ -509,6 +543,8 @@ class Renderer:
             self.DeleteProgram(self.mesh_program)
         if self.dem_program:
             self.DeleteProgram(self.dem_program)
+        if self.dem_palette.value:
+            self.DeleteTextures(1, C.byref(self.dem_palette))
         self.DeleteTextures(1, C.byref(self.palette))
         self.DeleteProgram(self.program)
 
@@ -540,12 +576,18 @@ class Renderer:
             if dem and self.dem_buffer.value:
                 self.BindBuffer(0x8892, self.dem_buffer)
                 self.EnableVertexAttribArray(self.attributes[0][0])
-                self.VertexAttribPointer(self.attributes[0][0], 3, 0x1406, 0, 16, C.c_void_p(0))
+                self.VertexAttribPointer(self.attributes[0][0], 3, 0x1406, 0, 20, C.c_void_p(0))
                 self.EnableVertexAttribArray(self.attributes[1][0])
-                self.VertexAttribPointer(self.attributes[1][0], 4, 0x1401, 1, 16, C.c_void_p(12))
+                self.VertexAttribPointer(self.attributes[1][0], 4, 0x1401, 1, 20, C.c_void_p(12))
+                self.EnableVertexAttribArray(self.attributes[2][0])
+                self.VertexAttribPointer(self.attributes[2][0], 1, 0x1406, 0, 20, C.c_void_p(16))
+                self.ActiveTexture(0x84c4)
+                self.BindTexture(0x0de1, self.dem_palette)
+                self.ActiveTexture(0x84c0)
                 self.UseProgram(self.dem_program)
                 self.UniformMatrix4fv(self.dem_camera, 1, 0, camera.ctypes.data)
                 self.Uniform3f(self.dem_ground_limit, *ground)
+                self.Uniform3f(self.dem_depth_uniform, *self.dem_depth_params)
                 ranges = self.dem_blocks.visible_ranges(camera, limit)
                 for first, count in ranges:
                     self.DrawArrays(0x0004, 3 * first, 3 * count)

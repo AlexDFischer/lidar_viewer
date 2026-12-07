@@ -15,11 +15,10 @@ import numpy as np
 
 from full_resolution import VERTEX
 from native_kernel import load_kernel
-from sinkhole_colormaps import depth_to_rgb
 from spatial_tiles import GRID, Blocks, block_ids
 from viewer_config import sinkhole_settings
 
-DEM_VERTEX = np.dtype([('xyz', '<f4', 3), ('rgba', 'u1', 4)])
+DEM_VERTEX = np.dtype([('xyz', '<f4', 3), ('rgba', 'u1', 4), ('depth', '<f4')])
 RASTER_BATCH = 2_000_000
 
 
@@ -208,117 +207,109 @@ def build_dem(vertices, info, settings, progress=lambda stage, done, total: None
 
 def build_dem_mesh(dem_z, dem_cls, dem_depth, x_min, y_min, resolution, palette_rgba, settings,
                    class_counts=None):
-    """Triangulate adjacent valid DEM cells and assign flat class or log-depth colors."""
+    """Triangulate adjacent valid DEM cells into 32x32 spatial blocks with flat class RGB and per-vertex depth."""
     ny, nx = dem_z.shape
-    empty_offsets = np.zeros(GRID * GRID + 1, dtype=np.int64)
-    empty_low = np.full((GRID * GRID, 3), np.inf, dtype=np.float32)
-    empty_high = np.full((GRID * GRID, 3), -np.inf, dtype=np.float32)
+    offsets = np.zeros(GRID * GRID + 1, dtype=np.int64)
+    low = np.full((GRID * GRID, 3), np.inf, dtype=np.float32)
+    high = np.full((GRID * GRID, 3), -np.inf, dtype=np.float32)
     if ny < 2 or nx < 2:
-        return np.empty(0, dtype=DEM_VERTEX), 0, Blocks(empty_offsets, empty_low, empty_high)
+        return np.empty(0, dtype=DEM_VERTEX), 0, Blocks(offsets, low, high)
 
     valid = ~np.isnan(dem_z)
-    v00 = valid[:-1, :-1]
-    v01 = valid[:-1, 1:]
-    v10 = valid[1:, :-1]
-    v11 = valid[1:, 1:]
+    triangle_count = count_dem_triangles(valid)
+    if triangle_count == 0:
+        return np.empty(0, dtype=DEM_VERTEX), 0, Blocks(offsets, low, high)
 
-    def quad_indices(mask):
-        rows, cols = np.nonzero(mask)
-        return (rows.astype(np.int32) * nx + cols.astype(np.int32))
-
-    parts = []
-    c4 = quad_indices(v00 & v01 & v10 & v11)
-    if len(c4):
-        parts.append(np.column_stack((c4, c4 + 1, c4 + nx + 1)))
-        parts.append(np.column_stack((c4, c4 + nx + 1, c4 + nx)))
-    c3_no11 = quad_indices(v00 & v01 & v10 & ~v11)
-    if len(c3_no11):
-        parts.append(np.column_stack((c3_no11, c3_no11 + 1, c3_no11 + nx)))
-    c3_no10 = quad_indices(v00 & v01 & ~v10 & v11)
-    if len(c3_no10):
-        parts.append(np.column_stack((c3_no10, c3_no10 + 1, c3_no10 + nx + 1)))
-    c3_no01 = quad_indices(v00 & ~v01 & v10 & v11)
-    if len(c3_no01):
-        parts.append(np.column_stack((c3_no01, c3_no01 + nx + 1, c3_no01 + nx)))
-    c3_no00 = quad_indices(~v00 & v01 & v10 & v11)
-    if len(c3_no00):
-        parts.append(np.column_stack((c3_no00 + 1, c3_no00 + nx + 1, c3_no00 + nx)))
-
-    if not parts:
-        return np.empty(0, dtype=DEM_VERTEX), 0, Blocks(empty_offsets, empty_low, empty_high)
-
-    faces = np.vstack(parts)
-    triangle_count = len(faces)
-    flat_cls = dem_cls.ravel()
-    flat_depth = dem_depth.ravel()
-    flat_z = dem_z.ravel()
-
-    # Non-sinkhole faces: majority class, or rarest class in the tile when all three differ.
     if class_counts is None or not np.any(class_counts):
-        counts = np.bincount(flat_cls[valid.ravel()], minlength=256)
+        counts = np.bincount(dem_cls[valid], minlength=256)
     else:
         counts = np.asarray(class_counts, dtype=np.int64)
     rarity_rank = np.argsort(np.argsort(counts, kind='stable'))
-    fc = flat_cls[faces]
-    a, b, c = fc.T
-    win_cls = c.copy()
-    ab_only = (a == b) & (a != c)
-    win_cls[ab_only] = a[ab_only]
-    distinct = (a != b) & (a != c) & (b != c)
-    if np.any(distinct):
-        d_fc = fc[distinct]
-        winner_col = rarity_rank[d_fc].argmin(axis=1)
-        win_cls[distinct] = d_fc[np.arange(len(d_fc)), winner_col]
-
     palette_rgb = np.frombuffer(palette_rgba, dtype=np.uint8).reshape(256, 4)[:, :3]
-    face_rgb = palette_rgb[win_cls]
-
-    # Sinkhole faces: log-scaled depth colormap using the mean positive depth of the face's vertices.
-    fd = flat_depth[faces]
-    in_sink = np.any(fd > 0.0, axis=1)
-    if np.any(in_sink):
-        sink_fd = fd[in_sink]
-        sink_depths = sink_fd.sum(axis=1) / np.count_nonzero(sink_fd > 0.0, axis=1)
-        face_rgb[in_sink] = depth_to_rgb(
-            sink_depths,
-            settings['min_depth_for_colormap'],
-            settings['max_depth_for_colormap'],
-            settings['colormap'],
-        )
 
     xs = (x_min + (np.arange(nx, dtype=np.float64) + 0.5) * resolution).astype(np.float32)
     ys = (y_min + (np.arange(ny, dtype=np.float64) + 0.5) * resolution).astype(np.float32)
 
-    face_c = faces % nx
-    face_r = faces // nx
-    centroids = np.column_stack((xs[face_c].mean(axis=1), ys[face_r].mean(axis=1)))
-    grid_low = np.array([x_min, y_min], dtype=np.float64)
-    grid_spacing = np.maximum(np.array([nx * resolution, ny * resolution], dtype=np.float64) / GRID, 1e-9)
-    cell_blocks = block_ids(centroids, grid_low, grid_spacing)
-    order = np.argsort(cell_blocks, kind='stable')
-    faces = faces[order]
-    face_rgb = face_rgb[order]
-    cell_blocks = cell_blocks[order]
-
-    block_counts = np.bincount(cell_blocks, minlength=GRID * GRID)
-    offsets = np.zeros(GRID * GRID + 1, dtype=np.int64)
-    np.cumsum(block_counts, out=offsets[1:])
-
     verts = np.empty((triangle_count, 3), dtype=DEM_VERTEX)
-    verts['xyz'][:, :, 0] = xs[faces % nx]
-    verts['xyz'][:, :, 1] = ys[faces // nx]
-    verts['xyz'][:, :, 2] = flat_z[faces]
-    verts['rgba'][:, :, :3] = face_rgb[:, None, :]
-    verts['rgba'][:, :, 3] = 255
+    row_edges = np.linspace(0, ny - 1, GRID + 1, dtype=np.int64)
+    col_edges = np.linspace(0, nx - 1, GRID + 1, dtype=np.int64)
+    cursor = 0
 
-    low = empty_low.copy()
-    high = empty_high.copy()
-    xyz_view = verts['xyz']
-    for block in np.flatnonzero(block_counts):
-        start, stop = int(offsets[block]), int(offsets[block + 1])
-        pts = xyz_view[start:stop].reshape(-1, 3)
-        low[block] = pts.min(axis=0)
-        high[block] = pts.max(axis=0)
+    for br in range(GRID):
+        r0, r1 = int(row_edges[br]), int(row_edges[br + 1])
+        for bc in range(GRID):
+            block = br * GRID + bc
+            c0, c1 = int(col_edges[bc]), int(col_edges[bc + 1])
+            if r1 <= r0 or c1 <= c0:
+                offsets[block + 1] = cursor
+                continue
+
+            bv = valid[r0:r1 + 1, c0:c1 + 1]
+            v00, v01, v10, v11 = bv[:-1, :-1], bv[:-1, 1:], bv[1:, :-1], bv[1:, 1:]
+            bnx = c1 - c0 + 1
+
+            parts = []
+            c4_r, c4_c = np.nonzero(v00 & v01 & v10 & v11)
+            if len(c4_r):
+                idx = c4_r.astype(np.int32) * bnx + c4_c.astype(np.int32)
+                parts.append(np.column_stack((idx, idx + 1, idx + bnx + 1)))
+                parts.append(np.column_stack((idx, idx + bnx + 1, idx + bnx)))
+            for mask, d0, d1, d2 in (
+                (v00 & v01 & v10 & ~v11, 0, 1, bnx),
+                (v00 & v01 & ~v10 & v11, 0, 1, bnx + 1),
+                (v00 & ~v01 & v10 & v11, 0, bnx + 1, bnx),
+                (~v00 & v01 & v10 & v11, 1, bnx + 1, bnx),
+            ):
+                mr, mc = np.nonzero(mask)
+                if len(mr):
+                    idx = mr.astype(np.int32) * bnx + mc.astype(np.int32)
+                    parts.append(np.column_stack((idx + d0, idx + d1, idx + d2)))
+
+            if not parts:
+                offsets[block + 1] = cursor
+                continue
+
+            faces = parts[0] if len(parts) == 1 else np.vstack(parts)
+            n_tri = len(faces)
+            bz = dem_z[r0:r1 + 1, c0:c1 + 1].ravel()
+            bcls = dem_cls[r0:r1 + 1, c0:c1 + 1].ravel()
+            bdep = dem_depth[r0:r1 + 1, c0:c1 + 1].ravel()
+
+            fc = bcls[faces]
+            a, b, c = fc.T
+            win_cls = c.copy()
+            ab_only = (a == b) & (a != c)
+            win_cls[ab_only] = a[ab_only]
+            distinct = (a != b) & (a != c) & (b != c)
+            if np.any(distinct):
+                d_fc = fc[distinct]
+                winner_col = rarity_rank[d_fc].argmin(axis=1)
+                win_cls[distinct] = d_fc[np.arange(len(d_fc)), winner_col]
+
+            face_depths = np.full((n_tri, 3), -1.0, dtype=np.float32)
+            fd = bdep[faces]
+            in_sink = np.any(fd > 0.0, axis=1)
+            if np.any(in_sink):
+                sink_fd = fd[in_sink]
+                sink_z = bz[faces[in_sink]]
+                spill = np.where(sink_fd > 0.0, sink_z + sink_fd, -np.inf).max(axis=1, keepdims=True)
+                face_depths[in_sink] = (spill - sink_z).astype(np.float32)
+
+            bxs = xs[c0:c1 + 1]
+            bys = ys[r0:r1 + 1]
+            out = verts[cursor:cursor + n_tri]
+            out['xyz'][:, :, 0] = bxs[faces % bnx]
+            out['xyz'][:, :, 1] = bys[faces // bnx]
+            out['xyz'][:, :, 2] = bz[faces]
+            out['rgba'][:, :, :3] = palette_rgb[win_cls][:, None, :]
+            out['rgba'][:, :, 3] = 255
+            out['depth'] = face_depths
+
+            pts = out['xyz'].reshape(-1, 3)
+            low[block] = pts.min(axis=0)
+            high[block] = pts.max(axis=0)
+            cursor += n_tri
+            offsets[block + 1] = cursor
 
     return verts.reshape(-1), triangle_count, Blocks(offsets, low, high)
 

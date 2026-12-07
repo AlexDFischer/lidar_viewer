@@ -62,7 +62,7 @@ class SinkholeTests(unittest.TestCase):
 
     def test_dem_mesh_no_bridging_across_blank_cells_and_coloring(self):
         dem_z = np.array([
-            [10.0, 10.0, 10.0, 10.0],
+            [12.0, 10.0, 10.0, 10.0],
             [10.0,  6.0, np.nan, 10.0],
             [10.0, 10.0, 10.0, 10.0],
         ], dtype=np.float32)
@@ -72,7 +72,7 @@ class SinkholeTests(unittest.TestCase):
             [2, 2, 9, 9],
         ], dtype=np.uint8)
         dem_depth = np.zeros_like(dem_z)
-        dem_depth[1, 1] = 4.0
+        dem_depth[1, 1] = 4.0  # spill_elevation = 6.0 + 4.0 = 10.0
 
         verts, tri_count, blocks = build_dem_mesh(
             dem_z, dem_cls, dem_depth, 0.0, 0.0, 1.0, PALETTE, SINKHOLE_DEFAULTS,
@@ -85,25 +85,30 @@ class SinkholeTests(unittest.TestCase):
         # No vertex should have NaN coordinates (never bridged across blank cell).
         self.assertFalse(np.any(np.isnan(verts['xyz'])))
 
-        # Every triangle touching (1, 1) (at x=1.5, y=1.5) gets the 4.0m sinkhole depth color.
-        expected_sink_rgb = depth_to_rgb([4.0], 0.3, 6.0, 'rainbow_4_reverse')[0]
         palette_rgb = np.frombuffer(PALETTE, dtype=np.uint8).reshape(256, 4)[:, :3]
         tris = verts.reshape(tri_count, 3)
         sink_tris = 0
         non_sink_tris = 0
+        saw_above_rim = False
         for tri in tris:
-            # All 3 vertices of a flat-colored face must share the same RGB.
+            # All 3 vertices of a face carry the same flat classification RGB for non-sinkhole regions.
             np.testing.assert_array_equal(tri['rgba'][0], tri['rgba'][1])
             np.testing.assert_array_equal(tri['rgba'][0], tri['rgba'][2])
+            self.assertIn(tuple(tri['rgba'][0, :3]), (tuple(palette_rgb[2]), tuple(palette_rgb[9])))
             touches_pit = any(abs(v[0] - 1.5) < 1e-4 and abs(v[1] - 1.5) < 1e-4 for v in tri['xyz'])
             if touches_pit:
                 sink_tris += 1
-                np.testing.assert_array_equal(tri['rgba'][0, :3], expected_sink_rgb)
+                # Each vertex's depth is spill (10.0) - z: +4.0 at pit, 0.0 at rim, -2.0 above rim at (0, 0).
+                for xyz, depth in zip(tri['xyz'], tri['depth']):
+                    self.assertAlmostEqual(float(depth), 10.0 - float(xyz[2]), places=5)
+                    if depth < -1.5:
+                        saw_above_rim = True
             else:
                 non_sink_tris += 1
-                self.assertIn(tuple(tri['rgba'][0, :3]), (tuple(palette_rgb[2]), tuple(palette_rgb[9])))
+                np.testing.assert_array_equal(tri['depth'], np.full(3, -1.0, dtype=np.float32))
         self.assertGreater(sink_tris, 0)
         self.assertGreater(non_sink_tris, 0)
+        self.assertTrue(saw_above_rim)
 
     def test_build_dem_worker_and_cache(self):
         with tempfile.TemporaryDirectory() as folder:

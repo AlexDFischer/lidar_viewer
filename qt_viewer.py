@@ -63,6 +63,7 @@ from satellite import (
     save_satellite_options, zoom_for_distance,
 )
 from spatial_tiles import Blocks, source_row_dtype, source_rows_path, spatial_path
+from sinkhole_colormaps import colormap_rgb
 from sinkholes import build_dem_mesh, cached_dem, dem_path, load_dem_data
 from tile_scene import ScenePicker, TileBounds, tile_contains_xy, tile_extents, tile_matrix
 from triangulation import available_cores, cached_mesh, mesh_path
@@ -2375,7 +2376,13 @@ class TerrainViewport(QOpenGLWidget):
                             class_counts=renderer.class_counts,
                         )
                         if tri_count:
-                            renderer.upload_dem(verts, tri_count, blocks)
+                            sink_cfg = self.keys.sinkhole_settings
+                            renderer.upload_dem(
+                                verts, tri_count, blocks,
+                                colormap_rgb(sink_cfg['colormap']),
+                                sink_cfg['min_depth_for_colormap'],
+                                sink_cfg['max_depth_for_colormap'],
+                            )
                     except (OSError, ValueError, RuntimeError) as error:
                         tile['dem_upload_failed'] = True
                         self.dem_failed.emit(path, str(error))
