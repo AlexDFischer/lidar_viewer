@@ -15,7 +15,7 @@ import numpy as np
 
 if find_spec('PySide6'):
     from PySide6.QtCore import (
-        QLibraryInfo, QPointF, QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal,
+        QEvent, QLibraryInfo, QPointF, QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal,
     )
     from PySide6.QtGui import (
         QAction, QColor, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette,
@@ -25,13 +25,13 @@ if find_spec('PySide6'):
     from PySide6.QtWidgets import (
         QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
         QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
-        QScrollArea, QSizePolicy, QSpinBox, QSplitter,
+        QScrollArea, QSizePolicy, QSpinBox, QSplitter, QSplitterHandle,
         QTableWidget, QTableWidgetItem,
         QToolButton, QVBoxLayout, QWidget,
     )
 elif find_spec('PyQt6'):
     from PyQt6.QtCore import (
-        QLibraryInfo, QPointF, QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, Qt, QTimer,
+        QEvent, QLibraryInfo, QPointF, QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, Qt, QTimer,
         pyqtSignal as Signal,
     )
     from PyQt6.QtGui import (
@@ -42,7 +42,7 @@ elif find_spec('PyQt6'):
     from PyQt6.QtWidgets import (
         QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
         QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton,
-        QScrollArea, QSizePolicy, QSpinBox, QSplitter,
+        QScrollArea, QSizePolicy, QSpinBox, QSplitter, QSplitterHandle,
         QTableWidget, QTableWidgetItem,
         QToolButton, QVBoxLayout, QWidget,
     )
@@ -2129,6 +2129,8 @@ class TerrainViewport(QOpenGLWidget):
         self.frame_timer.timeout.connect(self.move)
         self.last_move = 0.
         self.frame_painted = False
+        self._paint_deferred = False
+        self._paint_pending = False
         self.presented_frames = deque(maxlen=512)
         if not benchmark_frames:
             self.frameSwapped.connect(self.record_presented_frame)
@@ -2487,6 +2489,20 @@ class TerrainViewport(QOpenGLWidget):
             return 'FPS —'
         return f'{(len(frames) - 1) / (frames[-1] - frames[0]):.1f} FPS'
 
+    def set_paint_deferred(self, deferred):
+        self._paint_deferred = bool(deferred)
+
+    def consume_deferred_paint(self):
+        pending = self._paint_pending
+        self._paint_pending = False
+        return pending
+
+    def paintEvent(self, event):
+        if self._paint_deferred:
+            self._paint_pending = True
+            return
+        super().paintEvent(event)
+
     def resizeGL(self, width, height):
         self.view_changed.emit()
 
@@ -2656,6 +2672,83 @@ class TerrainViewport(QOpenGLWidget):
         event.accept()
 
 
+class ViewportContainer(QWidget):
+    """Holds the OpenGL viewport and defers its resize/repaint during splitter drags."""
+
+    def __init__(self, viewport, parent=None):
+        super().__init__(parent)
+        self.viewport = viewport
+        self.viewport.setParent(self)
+        self._resize_deferred = False
+        self.setMinimumWidth(viewport.minimumWidth())
+        self.setMinimumHeight(viewport.minimumHeight())
+        self.setSizePolicy(viewport.sizePolicy())
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Window, QColor(9, 15, 22))
+        self.setPalette(palette)
+        self.setAutoFillBackground(True)
+
+    def sizeHint(self):
+        return self.viewport.sizeHint()
+
+    def minimumSizeHint(self):
+        return self.viewport.minimumSizeHint()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not self._resize_deferred:
+            self.viewport.setGeometry(self.rect())
+
+    def set_resize_deferred(self, deferred):
+        deferred = bool(deferred)
+        if self._resize_deferred == deferred:
+            return
+        self._resize_deferred = deferred
+        if hasattr(self.viewport, 'set_paint_deferred'):
+            self.viewport.set_paint_deferred(deferred)
+        if not deferred:
+            pending = (self.viewport.consume_deferred_paint()
+                       if hasattr(self.viewport, 'consume_deferred_paint') else False)
+            if self.viewport.geometry() != self.rect():
+                self.viewport.setGeometry(self.rect())
+            elif pending:
+                self.viewport.update()
+
+
+class DeferredViewportSplitterHandle(QSplitterHandle):
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.splitter().set_dragging(True)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.splitter().set_dragging(False)
+
+    def event(self, event):
+        if event.type() == QEvent.Type.UngrabMouse:
+            self.splitter().set_dragging(False)
+        return super().event(event)
+
+
+class DeferredViewportSplitter(QSplitter):
+    dragging_changed = Signal(bool)
+
+    def __init__(self, orientation, parent=None):
+        super().__init__(orientation, parent)
+        self._dragging = False
+
+    def createHandle(self):
+        return DeferredViewportSplitterHandle(self.orientation(), self)
+
+    def set_dragging(self, dragging):
+        dragging = bool(dragging)
+        if self._dragging != dragging:
+            self._dragging = dragging
+            self.dragging_changed.emit(dragging)
+
+
 class TerrainWindow(QMainWindow):
     def __init__(self, args, keys):
         super().__init__()
@@ -2806,20 +2899,23 @@ class TerrainWindow(QMainWindow):
             self.toast.hide()
             self.toast_timer = QTimer(self, singleShot=True, interval=1500)
             self.toast_timer.timeout.connect(self.toast.hide)
-            splitter = QSplitter(Qt.Orientation.Horizontal)
-            splitter.setOpaqueResize(False)
+            self.viewport.setMinimumWidth(240)
+            self.viewport_container = ViewportContainer(self.viewport)
+            splitter = DeferredViewportSplitter(Qt.Orientation.Horizontal)
+            splitter.setOpaqueResize(True)
             splitter.setChildrenCollapsible(False)
             splitter.setHandleWidth(6)
             splitter.setStyleSheet("""
                 QSplitter::handle { background: palette(alternate-base); }
                 QSplitter::handle:hover { background: palette(highlight); }
             """)
-            self.viewport.setMinimumWidth(240)
-            splitter.addWidget(self.viewport)
+            splitter.addWidget(self.viewport_container)
             splitter.addWidget(self.sidebar)
             splitter.handle(1).setCursor(Qt.CursorShape.SizeHorCursor)
             splitter.setStretchFactor(0, 1)
             splitter.setStretchFactor(1, 0)
+            splitter.dragging_changed.connect(self.viewport_container.set_resize_deferred)
+            self.splitter = splitter
             self.setCentralWidget(splitter)
             self.setMinimumSize(640, 420)
             self.resize(1280, 800)
