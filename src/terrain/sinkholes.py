@@ -137,7 +137,7 @@ def fill_depressions(dem_z):
 
 def rasterize_dem(vertices, info, resolution, classifications, progress=lambda done, total: None,
                   *, method='1x1+adj4'):
-    """Rasterize a tile's prepared vertices into a minimum-Z DEM grid using the configured C method."""
+    """Rasterize a tile's prepared vertices into a minimum-Z DEM grid using the configured native method."""
     if method not in ('1x1', '1x1+adj4', 'circle_sqrt2'):
         raise ValueError(f'Unknown rasterize method: {method!r}')
     count = int(info['count'])

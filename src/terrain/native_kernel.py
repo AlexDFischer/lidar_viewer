@@ -1,4 +1,4 @@
-"""Load prebuilt C kernels from viewer/.cache/."""
+"""Load prebuilt Rust kernels from viewer/.cache/."""
 import ctypes
 from pathlib import Path
 import sys
@@ -6,12 +6,12 @@ import sys
 
 def load_kernel(name, symbol, argtypes, restype=None):
     if sys.platform != 'linux':
-        raise RuntimeError(f'Compiled C kernel {name!r} is only supported on Linux.')
+        raise RuntimeError(f'Compiled Rust kernel {name!r} is only supported on Linux.')
     directory = Path(__file__).resolve().parents[2]
     library = directory / '.cache' / f'{name}.so'
     if not library.is_file():
         raise RuntimeError(
-            f'Compiled C kernel {library} not found. '
+            f'Compiled Rust kernel {library} not found. '
             f'Run `pixi run build-kernels` to build it.'
         )
     try:

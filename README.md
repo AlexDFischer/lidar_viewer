@@ -248,11 +248,9 @@ empty one with a comment pointing to the global [settings.yaml](settings.yaml).
   selection. `navigation_center_radius_px` sets the radius for choosing a
   center return by camera distance. Both default to 10 pixels.
 - `center_pick_backend` defaults to `auto`. On Linux, Terrain uses a cached
-  compiled center picker or tries to build it with the system C compiler
-  (or `CC`) when needed. It stores the library in `.cache/` and uses
-  Python/NumPy if the library is unavailable. Set `center_pick_backend: python`
-  to use the original picker and skip compilation. To build it manually or
-  see compiler diagnostics, run `./build-point-scan.sh`. Cursor and
+  compiled Rust center picker built into `.cache/` by `pixi run build-kernels`,
+  and falls back to Python/NumPy if the library is unavailable. Set
+  `center_pick_backend: python` to use the Python/NumPy picker. Cursor and
   click picking continue to use Python/NumPy.
 - `class_colors` accepts quoted `"#RRGGBB"` colors for LAS class codes
   0–255. Omitted codes use fallback colors.

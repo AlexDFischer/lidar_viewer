@@ -15,14 +15,15 @@ python-pdal = ">=3.5.3,<4"
 libpdal-core = ">=2.10,<3"
 proj = ">=9,<10"
 sdl2 = ">=2,<3"
+rust = ">=1.100.1,<1.101"
 
 [activation.env]
 PYTHONPATH = "$PIXI_PROJECT_ROOT/src"
 
 [tasks]
-build-point-scan = { cmd = "mkdir -p .cache && cc -std=c11 -O3 -fPIC -ffp-contract=off -Wall -Wextra -shared csrc/point_scan.c -o .cache/point_scan.so", inputs = ["csrc/point_scan.c", "pixi.toml"], outputs = [".cache/point_scan.so"] }
-build-steep-faces = { cmd = "mkdir -p .cache && cc -std=c11 -O3 -fPIC -ffp-contract=off -Wall -Wextra -shared csrc/steep_faces.c -o .cache/steep_faces.so", inputs = ["csrc/steep_faces.c", "pixi.toml"], outputs = [".cache/steep_faces.so"] }
-build-fill-dem = { cmd = "mkdir -p .cache && cc -std=c11 -O3 -fPIC -ffp-contract=off -Wall -Wextra -shared csrc/fill_dem.c -o .cache/fill_dem.so", inputs = ["csrc/fill_dem.c", "pixi.toml"], outputs = [".cache/fill_dem.so"] }
+build-point-scan = { cmd = "mkdir -p .cache && rustc --edition=2024 --crate-type=cdylib -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -D warnings rust_src/point_scan.rs -o .cache/point_scan.so", inputs = ["rust_src/point_scan.rs", "pixi.toml"], outputs = [".cache/point_scan.so"] }
+build-steep-faces = { cmd = "mkdir -p .cache && rustc --edition=2024 --crate-type=cdylib -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -D warnings rust_src/steep_faces.rs -o .cache/steep_faces.so", inputs = ["rust_src/steep_faces.rs", "pixi.toml"], outputs = [".cache/steep_faces.so"] }
+build-fill-dem = { cmd = "mkdir -p .cache && rustc --edition=2024 --crate-type=cdylib -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -D warnings rust_src/fill_dem.rs -o .cache/fill_dem.so", inputs = ["rust_src/fill_dem.rs", "pixi.toml"], outputs = [".cache/fill_dem.so"] }
 build-kernels = { depends-on = ["build-point-scan", "build-steep-faces", "build-fill-dem"] }
 terrain = { cmd = "env -u POINT_CLOUD_PDAL_PYTHON python -m terrain", depends-on = ["build-kernels"] }
 test-viewer = { cmd = "python -m unittest discover -s tests", depends-on = ["build-kernels"] }
