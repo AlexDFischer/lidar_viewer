@@ -14,8 +14,10 @@ SINKHOLE_COLORMAPS = (
     'rainbow_4_reverse', 'gist_rainbow', 'viridis_reverse',
     'plasma_reverse', 'spring_reverse', 'winter_reverse', 'cool',
 )
+SINKHOLE_RASTERIZE_METHODS = ('1x1', '1x1+adj4', 'circle_sqrt2')
 SINKHOLE_DEFAULTS = {
     'resolution': 1.0,
+    'rasterize_method': '1x1+adj4',
     'classifications': [1, 2, 7, 9, 21],
     'min_sinkhole_depth': 0.3,
     'min_sinkhole_area': 0.0,
@@ -33,6 +35,13 @@ def _source_label(source):
     return source.name if isinstance(source, Path) else str(source)
 
 
+PROJECT_EXAMPLE_FILES = (
+    'add_hillshade_to_qgis.py',
+    'add_sinkholes_to_qgis.py',
+    'sinkholes_layer_style.qml',
+)
+
+
 def folder_settings_template(global_settings_path):
     return (
         '# Project-specific Terrain settings for this folder.\n'
@@ -40,18 +49,37 @@ def folder_settings_template(global_settings_path):
         f'#   {Path(global_settings_path).resolve()}\n'
         '# Leave this file empty to use the global settings, or add only the\n'
         '# settings you want to change for this project folder.\n'
+        '#\n'
+        '# To automatically add exported hillshades or sinkhole points to a QGIS\n'
+        '# project, edit the constants at the top of the copied scripts in this\n'
+        '# folder and uncomment the settings you want below:\n'
+        '# hillshade_folder: hillshades/\n'
+        '# hillshade_script: add_hillshade_to_qgis.py\n'
+        '# sinkholes_folder: sinkholes/\n'
+        '# sinkholes_script: add_sinkholes_to_qgis.py\n'
     )
 
 
 def ensure_folder_settings(folder, global_settings_path):
-    path = Path(folder) / 'settings.yaml'
-    if path.exists():
-        return path
-    try:
-        with open(path, 'x', encoding='utf-8') as handle:
-            handle.write(folder_settings_template(global_settings_path))
-    except FileExistsError:
-        pass
+    folder = Path(folder)
+    path = folder / 'settings.yaml'
+    if not path.exists():
+        try:
+            with open(path, 'x', encoding='utf-8') as handle:
+                handle.write(folder_settings_template(global_settings_path))
+        except FileExistsError:
+            pass
+    examples_dir = Path(global_settings_path).resolve().parent / 'examples'
+    if examples_dir.is_dir() and folder.resolve() != examples_dir.resolve():
+        for name in PROJECT_EXAMPLE_FILES:
+            source = examples_dir / name
+            dest = folder / name
+            if source.is_file() and not dest.exists():
+                try:
+                    with open(dest, 'xb') as handle:
+                        handle.write(source.read_bytes())
+                except FileExistsError:
+                    pass
     return path
 
 
@@ -125,6 +153,14 @@ def hillshade_folder(content, path):
 
 def hillshade_script(content, path):
     return _optional_folder(content, path, 'hillshade_script')
+
+
+def sinkholes_folder(content, path):
+    return _optional_folder(content, path, 'sinkholes_folder')
+
+
+def sinkholes_script(content, path):
+    return _optional_folder(content, path, 'sinkholes_script')
 
 
 def folder_cache(folder):
@@ -229,4 +265,8 @@ def sinkhole_settings(content, source):
     if colormap not in SINKHOLE_COLORMAPS:
         raise ValueError(
             f'{source}: sinkhole_extraction.colormap must be one of {", ".join(SINKHOLE_COLORMAPS)}.')
+    method = result['rasterize_method']
+    if method not in SINKHOLE_RASTERIZE_METHODS:
+        raise ValueError(
+            f'{source}: sinkhole_extraction.rasterize_method must be one of {", ".join(SINKHOLE_RASTERIZE_METHODS)}.')
     return result

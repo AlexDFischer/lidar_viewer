@@ -12,7 +12,7 @@ from lidar_classes import PALETTE
 from sinkhole_colormaps import colormap_rgb, depth_to_rgb
 from sinkholes import (
     build_dem, build_dem_mesh, cached_dem, compute_hillshade, extract_sinkholes, fill_depressions,
-    load_dem_data, run_hillshade_script, sanitized_qgis_env,
+    load_dem_data, rasterize_dem, run_hillshade_script, sanitized_qgis_env,
 )
 from viewer_config import SINKHOLE_COLORMAPS, SINKHOLE_DEFAULTS
 
@@ -210,6 +210,7 @@ class SinkholeTests(unittest.TestCase):
                 band = meta['bands'][0]
                 self.assertEqual(band['type'], 'Float32')
                 self.assertEqual(band['minimum'], 1000.0)
+                # With default 1x1+adj4, populated cells keep their own min Z (max = 1022.0) and (2, 3) fills from adj4.
                 self.assertEqual(band['maximum'], 1022.0)
 
     def test_hillshade_generation_and_geotiff_export(self):
@@ -314,12 +315,110 @@ class SinkholeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'boom'):
                 run_hillshade_script(failing, fake_tif, python_executable=sys.executable)
 
-        # Verify the example QGIS script compiles cleanly and defines the expected ALL_CAPS constants.
-        example = Path(__file__).resolve().parents[1] / 'examples' / 'add_hillshade_to_qgis.py'
-        source = example.read_text(encoding='utf-8')
-        compile(source, str(example), 'exec')
-        self.assertIn('QGIS_PROJECT_FILE', source)
-        self.assertIn('HILLSHADES_GROUP', source)
+        # Verify the example QGIS scripts compile cleanly and define the expected SCREAMING_SNAKE_CASE constants.
+        examples_dir = Path(__file__).resolve().parents[1] / 'examples'
+        for name, tokens in (
+            ('add_hillshade_to_qgis.py', ('QGIS_PROJECT_FILE', 'HILLSHADES_GROUP')),
+            ('add_sinkholes_to_qgis.py', ('QGIS_PROJECT_FILE', 'SINKHOLES_GROUP', 'SINKHOLES_STYLE_FILE')),
+        ):
+            example = examples_dir / name
+            source = example.read_text(encoding='utf-8')
+            compile(source, str(example), 'exec')
+            for token in tokens:
+                self.assertIn(token, source)
+        self.assertTrue((examples_dir / 'sinkholes_layer_style.qml').is_file())
+
+    def test_sinkholes_geojson_export_and_combined_worker(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            vertices_path = root / 'tile.bin'
+            hs_dir = root / 'hillshades'
+            sh_dir = root / 'sinkholes'
+            xs, ys = np.meshgrid(np.arange(7, dtype=np.float32) + 0.5, np.arange(7, dtype=np.float32) + 0.5)
+            zs = np.full_like(xs, 10.0)
+            zs[3, 3] = 7.0  # 3.0m deep sinkhole at center
+            pts = np.zeros(xs.size, dtype=VERTEX)
+            pts['xyz'][:, 0] = xs.ravel()
+            pts['xyz'][:, 1] = ys.ravel()
+            pts['xyz'][:, 2] = zs.ravel()
+            pts['classification'] = 2
+            pts.tofile(vertices_path)
+
+            origin = [500_000.0, 3_500_000.0, 1000.0]
+            info = {
+                'count': len(pts),
+                'origin': origin,
+                'bounds': [origin[0], origin[1], origin[2] + 7.0,
+                           origin[0] + 7.0, origin[1] + 7.0, origin[2] + 10.0],
+            }
+            srs = {'horizontal': 'EPSG:32613'}
+            viewer_dir = Path(__file__).resolve().parents[1]
+            result = subprocess.run(
+                [sys.executable, '-m', 'sinkholes', str(vertices_path),
+                 json.dumps(info), json.dumps(SINKHOLE_DEFAULTS),
+                 '--hillshade-folder', str(hs_dir),
+                 '--sinkholes-folder', str(sh_dir),
+                 '--tile-name', 'USGS_tile_03',
+                 '--srs', json.dumps(srs)],
+                cwd=viewer_dir, capture_output=True, text=True, check=True,
+            )
+            payload = json.loads(result.stdout.strip().splitlines()[-1])
+            self.assertTrue(Path(payload['hillshade']).is_file())
+            geojson_path = Path(payload['sinkholes_geojson'])
+            self.assertEqual(geojson_path, sh_dir / 'USGS_tile_03.geojson')
+            self.assertTrue(geojson_path.is_file())
+
+            doc = json.loads(geojson_path.read_text(encoding='utf-8'))
+            self.assertEqual(doc['type'], 'FeatureCollection')
+            self.assertEqual(len(doc['features']), 2)  # Folder feature + 1 sinkhole point
+            self.assertEqual(doc['features'][0]['properties']['class'], 'Folder')
+            feat = doc['features'][1]
+            self.assertEqual(feat['geometry']['type'], 'Point')
+            lon, lat = feat['geometry']['coordinates']
+            self.assertAlmostEqual(lon, -105.0, places=2)
+            self.assertAlmostEqual(lat, 31.635, places=2)
+            props = feat['properties']
+            # With default 1x1+adj4, populated cells stay crisp so the pit at (3, 3) is 1.0w x 1.0l.
+            self.assertEqual(props['title'], 'sinkhole 3.0d 1.0w 1.0l')
+            self.assertIn('depth: 3.0m', props['notes'])
+            self.assertIn('elevation: 1010.0m', props['notes'])
+            self.assertTrue(props['marker-color'].startswith('#'))
+            self.assertEqual(len(props['marker-color']), 7)
+            self.assertTrue(props['icon'].endswith('.png'))
+            self.assertAlmostEqual(props['depth'], 3.0, places=3)
+
+    def test_rasterize_methods(self):
+        with tempfile.TemporaryDirectory() as folder:
+            vertices_path = Path(folder) / 'tile.bin'
+            # 3x3 grid: populated everywhere except (1, 1) (empty center) and (2, 2) (empty corner).
+            # (0, 1) has z=5.0, all other populated cells have z=10.0.
+            coords = [
+                (0.5, 0.5, 10.0), (1.5, 0.5, 5.0), (2.5, 0.5, 10.0),
+                (0.5, 1.5, 10.0),                  (2.5, 1.5, 10.0),
+                (0.5, 2.5, 10.0), (1.5, 2.5, 10.0),
+            ]
+            pts = np.zeros(len(coords), dtype=VERTEX)
+            for i, (x, y, z) in enumerate(coords):
+                pts['xyz'][i] = (x, y, z)
+                pts['classification'][i] = 2
+            pts.tofile(vertices_path)
+            info = {'count': len(pts), 'origin': [0.0, 0.0, 0.0], 'bounds': [0.0, 0.0, 5.0, 3.0, 3.0, 10.0]}
+
+            z_1x1, _, _, _ = rasterize_dem(vertices_path, info, 1.0, [2], method='1x1')
+            self.assertTrue(np.isnan(z_1x1[1, 1]))
+            self.assertTrue(np.isnan(z_1x1[2, 2]))
+            self.assertEqual(float(z_1x1[0, 0]), 10.0)
+
+            z_adj4, _, _, _ = rasterize_dem(vertices_path, info, 1.0, [2], method='1x1+adj4')
+            # Empty center (1, 1) fills from orthogonal neighbor (0, 1) = 5.0; populated (0, 0) stays untouched at 10.0.
+            self.assertEqual(float(z_adj4[1, 1]), 5.0)
+            self.assertEqual(float(z_adj4[2, 2]), 10.0)
+            self.assertEqual(float(z_adj4[0, 0]), 10.0)
+
+            z_circ, _, _, _ = rasterize_dem(vertices_path, info, 1.0, [2], method='circle_sqrt2')
+            # Circular radius dilates (0, 1)=5.0 into populated neighbor (0, 0) as well.
+            self.assertEqual(float(z_circ[1, 1]), 5.0)
+            self.assertEqual(float(z_circ[0, 0]), 5.0)
 
 
 if __name__ == '__main__':

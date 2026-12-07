@@ -2,6 +2,7 @@
 import argparse
 import ctypes
 from ctypes.util import find_library
+from datetime import datetime, timezone
 from functools import lru_cache
 import glob
 import hashlib
@@ -13,9 +14,11 @@ import signal
 import subprocess
 import sys
 import tempfile
+import uuid
 
 import numpy as np
 
+from coordinates import TileCoordinates
 from full_resolution import VERTEX
 from native_kernel import load_kernel
 from sinkhole_colormaps import depth_to_rgb
@@ -24,11 +27,20 @@ from viewer_config import sinkhole_settings
 
 DEM_VERTEX = np.dtype([('xyz', '<f4', 3), ('rgba', 'u1', 4), ('depth', '<f4')])
 RASTER_BATCH = 2_000_000
+GAIAGPS_PINS = (
+    'red-pin.png',
+    'orange-pin.png',
+    'yellow-pin.png',
+    'green-pin.png',
+    'blue-pin-down.png',
+    'purple-pin.png',
+)
 
 
 def dem_cache_key_settings(settings):
     return {
         'resolution': float(settings['resolution']),
+        'rasterize_method': str(settings.get('rasterize_method', '1x1+adj4')),
         'classifications': sorted(set(int(code) for code in settings['classifications'])),
         'min_sinkhole_depth': float(settings['min_sinkhole_depth']),
         'min_sinkhole_area': float(settings['min_sinkhole_area']),
@@ -37,7 +49,7 @@ def dem_cache_key_settings(settings):
 
 def dem_path(vertices, settings):
     key = hashlib.sha256(json.dumps(dem_cache_key_settings(settings), sort_keys=True).encode()).hexdigest()[:16]
-    return Path(vertices).with_suffix(f'.dem-v1-{key}.npz')
+    return Path(vertices).with_suffix(f'.dem-v2-{key}.npz')
 
 
 def cached_dem(path):
@@ -75,6 +87,44 @@ def fill_dem_kernel():
                        restype=ctypes.c_int)
 
 
+@lru_cache(maxsize=1)
+def rasterize_dem_kernel():
+    u8_in = np.ctypeslib.ndpointer(dtype=np.uint8, flags=('C_CONTIGUOUS', 'ALIGNED'))
+    f32_out = np.ctypeslib.ndpointer(dtype=np.float32, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
+    u8_out = np.ctypeslib.ndpointer(dtype=np.uint8, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
+    return load_kernel('fill_dem', 'terrain_rasterize_dem_v1', [
+        ctypes.c_int64, ctypes.c_void_p, u8_in,
+        ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_double, ctypes.c_double, ctypes.c_double,
+        f32_out, u8_out,
+    ])
+
+
+@lru_cache(maxsize=1)
+def rasterize_dem_1x1_kernel():
+    u8_in = np.ctypeslib.ndpointer(dtype=np.uint8, flags=('C_CONTIGUOUS', 'ALIGNED'))
+    f32_out = np.ctypeslib.ndpointer(dtype=np.float32, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
+    u8_out = np.ctypeslib.ndpointer(dtype=np.uint8, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
+    return load_kernel('fill_dem', 'terrain_rasterize_dem_1x1_v1', [
+        ctypes.c_int64, ctypes.c_void_p, u8_in,
+        ctypes.c_int64, ctypes.c_int64,
+        ctypes.c_double, ctypes.c_double, ctypes.c_double,
+        f32_out, u8_out,
+    ])
+
+
+@lru_cache(maxsize=1)
+def fill_empty_adj4_kernel():
+    f32_in = np.ctypeslib.ndpointer(dtype=np.float32, flags=('C_CONTIGUOUS', 'ALIGNED'))
+    u8_in = np.ctypeslib.ndpointer(dtype=np.uint8, flags=('C_CONTIGUOUS', 'ALIGNED'))
+    f32_out = np.ctypeslib.ndpointer(dtype=np.float32, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
+    u8_out = np.ctypeslib.ndpointer(dtype=np.uint8, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
+    return load_kernel('fill_dem', 'terrain_fill_empty_adj4_v1', [
+        ctypes.c_int64, ctypes.c_int64,
+        f32_in, u8_in, f32_out, u8_out,
+    ])
+
+
 def fill_depressions(dem_z):
     dem = np.ascontiguousarray(dem_z, dtype=np.float32)
     kernel = fill_dem_kernel()
@@ -85,8 +135,11 @@ def fill_depressions(dem_z):
     return filled
 
 
-def rasterize_dem(vertices, info, resolution, classifications, progress=lambda done, total: None):
-    """Rasterize a tile's prepared vertices into a minimum-Z DEM grid and class grid."""
+def rasterize_dem(vertices, info, resolution, classifications, progress=lambda done, total: None,
+                  *, method='1x1+adj4'):
+    """Rasterize a tile's prepared vertices into a minimum-Z DEM grid using the configured C method."""
+    if method not in ('1x1', '1x1+adj4', 'circle_sqrt2'):
+        raise ValueError(f'Unknown rasterize method: {method!r}')
     count = int(info['count'])
     origin = np.asarray(info['origin'], dtype=np.float64)
     bounds = np.asarray(info['bounds'], dtype=np.float64)
@@ -97,35 +150,26 @@ def rasterize_dem(vertices, info, resolution, classifications, progress=lambda d
 
     dem_z = np.full(ny * nx, np.inf, dtype=np.float32)
     dem_cls = np.zeros(ny * nx, dtype=np.uint8)
-    keep_class = np.zeros(256, dtype=bool)
-    keep_class[classifications] = True
+    keep_class = np.zeros(256, dtype=np.uint8)
+    keep_class[classifications] = 1
 
     if count > 0:
+        kernel = rasterize_dem_kernel() if method == 'circle_sqrt2' else rasterize_dem_1x1_kernel()
         points = np.memmap(vertices, mode='r', dtype=VERTEX, shape=(count,))
         for start in range(0, count, RASTER_BATCH):
             stop = min(start + RASTER_BATCH, count)
-            batch = points[start:stop]
-            cls = batch['classification']
-            mask = keep_class[cls]
-            if not np.any(mask):
-                progress(stop, count)
-                continue
-            xyz = batch['xyz'][mask]
-            cls = cls[mask]
-            col = np.clip(np.floor((xyz[:, 0].astype(np.float64) - x_min) / resolution).astype(np.int64), 0, nx - 1)
-            row = np.clip(np.floor((xyz[:, 1].astype(np.float64) - y_min) / resolution).astype(np.int64), 0, ny - 1)
-            cell_id = row * nx + col
-            z = xyz[:, 2]
-            improved = z < dem_z[cell_id]
-            if np.any(improved):
-                cell_id = cell_id[improved]
-                z = z[improved]
-                cls = cls[improved]
-                np.minimum.at(dem_z, cell_id, z)
-                winners = z == dem_z[cell_id]
-                dem_cls[cell_id[winners]] = cls[winners]
+            kernel(
+                stop - start,
+                points.ctypes.data + start * VERTEX.itemsize,
+                keep_class,
+                ny, nx,
+                x_min, y_min, float(resolution),
+                dem_z, dem_cls,
+            )
             progress(stop, count)
         del points
+        if method == '1x1+adj4' and np.any(np.isinf(dem_z)):
+            fill_empty_adj4_kernel()(ny, nx, dem_z.copy(), dem_cls.copy(), dem_z, dem_cls)
 
     dem_z[np.isinf(dem_z)] = np.nan
     return dem_z.reshape(ny, nx), dem_cls.reshape(ny, nx), x_min, y_min
@@ -410,12 +454,17 @@ def sanitized_qgis_env(base_env=None):
 
 def run_hillshade_script(script_path, hillshade_path, *, python_executable=None):
     """Run the user-configured post-hillshade Python script with the new GeoTIFF path."""
+    return run_post_script(script_path, hillshade_path, label='Hillshade', python_executable=python_executable)
+
+
+def run_post_script(script_path, output_path, *, label='Post-export', python_executable=None):
+    """Run a user-configured Python script with the exported file path in a sanitized QGIS env."""
     script = Path(script_path)
     if not script.is_file():
-        raise RuntimeError(f'Hillshade script not found: {script}')
+        raise RuntimeError(f'{label} script not found: {script}')
     python_exe = python_executable or find_qgis_python_executable()
     result = subprocess.run(
-        [python_exe, str(script), str(hillshade_path)],
+        [python_exe, str(script), str(output_path)],
         env=sanitized_qgis_env(),
         capture_output=True,
         text=True,
@@ -423,10 +472,176 @@ def run_hillshade_script(script_path, hillshade_path, *, python_executable=None)
     if result.returncode != 0:
         details = (result.stderr or result.stdout or '').strip()
         raise RuntimeError(
-            f'Hillshade script {script.name} failed (exit {result.returncode})'
+            f'{label} script {script.name} failed (exit {result.returncode})'
             + (f': {details}' if details else '.')
         )
     return result
+
+
+def depth_to_gaiagps_icon(depth, min_depth, max_depth):
+    clamped = min(max(float(depth), float(min_depth)), float(max_depth))
+    log_min = math.log(float(min_depth))
+    log_span = math.log(float(max_depth)) - log_min
+    score = (math.log(clamped) - log_min) / log_span
+    index = max(0, min(int(score * len(GAIAGPS_PINS)), len(GAIAGPS_PINS) - 1))
+    return GAIAGPS_PINS[index]
+
+
+def extract_sinkhole_points(dem_z, dem_depth, x_min, y_min, resolution, origin):
+    """Extract per-sinkhole geometry and depth statistics from a DEM and filtered depth grid."""
+    try:
+        from scipy import ndimage
+    except ImportError as error:
+        raise RuntimeError('Sinkhole extraction requires SciPy in the viewer Python environment.') from error
+
+    mask = dem_depth > 0.0
+    if not np.any(mask):
+        return []
+    labels, num_features = ndimage.label(mask, structure=np.ones((3, 3), dtype=np.int8))
+    if num_features == 0:
+        return []
+
+    slices = ndimage.find_objects(labels)
+    res = float(resolution)
+    origin_z = float(origin[2])
+    points = []
+    for idx, bounds in enumerate(slices, start=1):
+        if bounds is None:
+            continue
+        row_slice, col_slice = bounds
+        sub_labels = labels[row_slice, col_slice]
+        sub_mask = sub_labels == idx
+        sub_depth = np.where(sub_mask, dem_depth[row_slice, col_slice], -1.0)
+        flat_best = int(np.argmax(sub_depth))
+        local_r, local_c = divmod(flat_best, sub_depth.shape[1])
+        row = row_slice.start + local_r
+        col = col_slice.start + local_c
+        max_depth = float(dem_depth[row, col])
+        elevation = origin_z + float(dem_z[row, col]) + max_depth
+        area_cells = int(np.count_nonzero(sub_mask))
+        points.append({
+            'local_x': float(x_min) + (col + 0.5) * res,
+            'local_y': float(y_min) + (row + 0.5) * res,
+            'max_depth': max_depth,
+            'area_cells': area_cells,
+            'area': area_cells * res * res,
+            'width': (col_slice.stop - col_slice.start) * res,
+            'length': (row_slice.stop - row_slice.start) * res,
+            'elevation': elevation,
+        })
+    points.sort(key=lambda item: item['max_depth'], reverse=True)
+    return points
+
+
+def write_sinkholes_geojson(path, points, info, settings, srs=None):
+    """Export extracted sinkhole points to a QGIS/CalTopo/GaiaGPS-compatible GeoJSON file."""
+    if not points:
+        return None
+    if not srs:
+        raise RuntimeError('CRS metadata is required to export WGS 84 sinkhole GeoJSON.')
+
+    geo = TileCoordinates(info, srs)
+    try:
+        lonlats = []
+        for pt in points:
+            lonlat = geo.lonlat((pt['local_x'], pt['local_y'], 0.0))
+            if lonlat is None:
+                raise RuntimeError('Could not transform sinkhole coordinates to WGS 84.')
+            lonlats.append(lonlat)
+    finally:
+        geo.close()
+
+    min_d = settings['min_depth_for_colormap']
+    max_d = settings['max_depth_for_colormap']
+    rgbs = depth_to_rgb([pt['max_depth'] for pt in points], min_d, max_d, settings['colormap'])
+    now_str = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    folder_uuid_hex = uuid.uuid4().hex
+    depths = [pt['max_depth'] for pt in points]
+
+    features = [{
+        'geometry': None,
+        'id': folder_uuid_hex,
+        'type': 'Feature',
+        'properties': {
+            'visible': True,
+            'title': 'Terrain automatic sinkholes',
+            'class': 'Folder',
+            'labelVisible': True,
+        },
+    }]
+    for pt, (lon, lat), rgb in zip(points, lonlats, rgbs):
+        marker_color = f'#{int(rgb[0]):02x}{int(rgb[1]):02x}{int(rgb[2]):02x}'
+        icon = depth_to_gaiagps_icon(pt['max_depth'], min_d, max_d)
+        title = f'sinkhole {pt["max_depth"]:.1f}d {pt["width"]:.1f}w {pt["length"]:.1f}l'
+        notes = (
+            f'depth: {pt["max_depth"]:.1f}m\n'
+            f'area: {pt["area"]:.1f}m^2\n'
+            f'elevation: {pt["elevation"]:.1f}m'
+        )
+        features.append({
+            'type': 'Feature',
+            'geometry': {
+                'type': 'Point',
+                'coordinates': [lon, lat],
+            },
+            'properties': {
+                'updated_date': now_str,
+                'time_created': now_str,
+                'deleted': False,
+                'title': title,
+                'is_active': True,
+                'icon': icon,
+                'notes': notes,
+                'latitude': lat,
+                'longitude': lon,
+                'marker_type': 'pin',
+                'marker-color': marker_color,
+                'folderId': folder_uuid_hex,
+                'depth': round(pt['max_depth'], 3),
+                'area': round(pt['area'], 3),
+                'elevation': round(pt['elevation'], 3),
+                'width': round(pt['width'], 3),
+                'length': round(pt['length'], 3),
+            },
+        })
+
+    output = {
+        'type': 'FeatureCollection',
+        'properties': {
+            'name': 'Terrain automatic sinkholes',
+            'updated_date': now_str,
+            'time_created': now_str,
+            'notes': (
+                f'{len(points)} sinkholes automatically detected. '
+                f'Depths range from {min(depths):.1f}m to {max(depths):.1f}m.'
+            ),
+        },
+        'features': features,
+    }
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix='.geojson-') as folder:
+        staged = Path(folder) / 'sinkholes.geojson'
+        staged.write_text(json.dumps(output, indent=4), encoding='utf-8')
+        os.replace(staged, path)
+    return path
+
+
+def build_sinkholes_geojson(vertices, info, settings, sinkholes_folder, progress=lambda stage, done, total: None,
+                            *, dem_folder=None, tile_name=None, srs=None):
+    """Ensure the tile's DEM exists and export extracted sinkhole points to GeoJSON."""
+    target, sinkhole_count, triangle_count = build_dem(
+        vertices, info, settings, progress, dem_folder=dem_folder, tile_name=tile_name, srs=srs,
+    )
+    data = load_dem_data(target)
+    progress('Extracting sinkhole points', 0, 0)
+    points = extract_sinkhole_points(
+        data['dem_z'], data['dem_depth'], data['x_min'], data['y_min'], data['resolution'], info['origin'],
+    )
+    out_path = Path(sinkholes_folder) / f'{tile_name or Path(vertices).stem}.geojson'
+    written = write_sinkholes_geojson(out_path, points, info, settings, srs=srs)
+    return target, sinkhole_count, triangle_count, written
 
 
 def build_dem(vertices, info, settings, progress=lambda stage, done, total: None,
@@ -453,7 +668,10 @@ def build_dem(vertices, info, settings, progress=lambda stage, done, total: None
     def raster_progress(done, total):
         progress('Building DEM', done, total)
 
-    dem_z, dem_cls, x_min, y_min = rasterize_dem(vertices, info, resolution, classifications, raster_progress)
+    dem_z, dem_cls, x_min, y_min = rasterize_dem(
+        vertices, info, resolution, classifications, raster_progress,
+        method=settings.get('rasterize_method', '1x1+adj4'),
+    )
     progress('Filling depressions', 0, 0)
     dem_depth, sinkhole_count = extract_sinkholes(
         dem_z, resolution, settings['min_sinkhole_depth'], settings['min_sinkhole_area'],
@@ -598,6 +816,8 @@ def main():
     parser.add_argument('--dem-folder', type=Path)
     parser.add_argument('--hillshade-folder', type=Path)
     parser.add_argument('--hillshade-script', type=Path)
+    parser.add_argument('--sinkholes-folder', type=Path)
+    parser.add_argument('--sinkholes-script', type=Path)
     parser.add_argument('--tile-name')
     parser.add_argument('--srs')
     args = parser.parse_args()
@@ -610,28 +830,44 @@ def main():
         def progress(stage, count, total):
             print(json.dumps(dict(stage=stage, count=count, total=total)), flush=True)
 
+        info = json.loads(args.info)
         settings = sinkhole_settings({'sinkhole_extraction': json.loads(args.settings)}, 'Sinkhole extraction')
         srs = json.loads(args.srs) if args.srs else None
+        path, sinkhole_count, triangle_count = build_dem(
+            args.vertices, info, settings, progress,
+            dem_folder=args.dem_folder, tile_name=args.tile_name, srs=srs,
+        )
+        payload = dict(dem=str(path), sinkholes=sinkhole_count, triangles=triangle_count)
         if args.hillshade_folder is not None:
-            path, sinkhole_count, triangle_count, hillshade_path = build_hillshade(
-                args.vertices, json.loads(args.info), settings, args.hillshade_folder, progress,
-                dem_folder=args.dem_folder, tile_name=args.tile_name, srs=srs,
+            data = load_dem_data(path)
+            progress('Generating hillshade', 0, 0)
+            rgb = compute_hillshade(data['dem_z'], data['dem_depth'], data['resolution'], settings)
+            hillshade_path = Path(args.hillshade_folder) / f'{args.tile_name or args.vertices.stem}_hillshade.tif'
+            progress('Exporting hillshade GeoTIFF', 0, 0)
+            write_hillshade_geotiff(
+                hillshade_path, rgb, data['x_min'], data['y_min'], data['resolution'], info['origin'],
+                srs=srs, overview_levels=settings.get('hillshade_overview_levels', (2, 4, 8, 16, 32)),
             )
-            payload = dict(
-                dem=str(path), sinkholes=sinkhole_count, triangles=triangle_count,
-                hillshade=str(hillshade_path),
-            )
+            payload['hillshade'] = str(hillshade_path)
             if args.hillshade_script is not None:
                 progress('Running hillshade script', 0, 0)
-                run_hillshade_script(args.hillshade_script, hillshade_path)
+                run_post_script(args.hillshade_script, hillshade_path, label='Hillshade')
                 payload['hillshade_script'] = str(args.hillshade_script)
-            print(json.dumps(payload), flush=True)
-        else:
-            path, sinkhole_count, triangle_count = build_dem(
-                args.vertices, json.loads(args.info), settings, progress,
-                dem_folder=args.dem_folder, tile_name=args.tile_name, srs=srs,
+        if args.sinkholes_folder is not None:
+            data = load_dem_data(path)
+            progress('Extracting sinkhole points', 0, 0)
+            points = extract_sinkhole_points(
+                data['dem_z'], data['dem_depth'], data['x_min'], data['y_min'], data['resolution'], info['origin'],
             )
-            print(json.dumps(dict(dem=str(path), sinkholes=sinkhole_count, triangles=triangle_count)), flush=True)
+            geojson_path = Path(args.sinkholes_folder) / f'{args.tile_name or args.vertices.stem}.geojson'
+            written = write_sinkholes_geojson(geojson_path, points, info, settings, srs=srs)
+            if written is not None:
+                payload['sinkholes_geojson'] = str(written)
+                if args.sinkholes_script is not None:
+                    progress('Running sinkholes script', 0, 0)
+                    run_post_script(args.sinkholes_script, written, label='Sinkholes')
+                    payload['sinkholes_script'] = str(args.sinkholes_script)
+        print(json.dumps(payload), flush=True)
     except Exception as error:
         print(json.dumps(dict(error=str(error))), flush=True)
         return 1

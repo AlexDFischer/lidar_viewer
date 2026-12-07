@@ -186,3 +186,170 @@ int terrain_fill_dem_v1(int64_t rows, int64_t cols, const float *dem, float *fil
     free(heap_val);
     return 0;
 }
+
+typedef struct {
+    float x;
+    float y;
+    float z;
+    uint16_t intensity;
+    uint8_t classification;
+    uint8_t pad;
+} TerrainVertex;
+
+void terrain_rasterize_dem_1x1_v1(
+    int64_t count,
+    const TerrainVertex *points,
+    const uint8_t *keep_class,
+    int64_t rows,
+    int64_t cols,
+    double x_min,
+    double y_min,
+    double resolution,
+    float *dem_z,
+    uint8_t *dem_cls
+) {
+    if (count <= 0 || rows <= 0 || cols <= 0 || resolution <= 0.0) {
+        return;
+    }
+    double inv_res = 1.0 / resolution;
+    for (int64_t i = 0; i < count; i++) {
+        uint8_t cls = points[i].classification;
+        if (!keep_class[cls]) {
+            continue;
+        }
+        double gx = ((double)points[i].x - x_min) * inv_res;
+        double gy = ((double)points[i].y - y_min) * inv_res;
+        int64_t c = (int64_t)gx;
+        int64_t r = (int64_t)gy;
+        if (gx < (double)c) {
+            c -= 1;
+        }
+        if (gy < (double)r) {
+            r -= 1;
+        }
+        if (c < 0) {
+            c = 0;
+        } else if (c >= cols) {
+            c = cols - 1;
+        }
+        if (r < 0) {
+            r = 0;
+        } else if (r >= rows) {
+            r = rows - 1;
+        }
+        int64_t idx = r * cols + c;
+        float z = points[i].z;
+        if (z < dem_z[idx]) {
+            dem_z[idx] = z;
+            dem_cls[idx] = cls;
+        }
+    }
+}
+
+void terrain_fill_empty_adj4_v1(
+    int64_t rows,
+    int64_t cols,
+    const float *src_z,
+    const uint8_t *src_cls,
+    float *dem_z,
+    uint8_t *dem_cls
+) {
+    static const int dr[4] = {-1, 1, 0, 0};
+    static const int dc[4] = {0, 0, -1, 1};
+    for (int64_t r = 0; r < rows; r++) {
+        int64_t row_off = r * cols;
+        for (int64_t c = 0; c < cols; c++) {
+            int64_t idx = row_off + c;
+            if (!isinf(src_z[idx])) {
+                continue;
+            }
+            float best = INFINITY;
+            uint8_t best_cls = 0;
+            for (int k = 0; k < 4; k++) {
+                int64_t nr = r + dr[k];
+                int64_t nc = c + dc[k];
+                if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) {
+                    continue;
+                }
+                int64_t nidx = nr * cols + nc;
+                if (src_z[nidx] < best) {
+                    best = src_z[nidx];
+                    best_cls = src_cls[nidx];
+                }
+            }
+            if (!isinf(best)) {
+                dem_z[idx] = best;
+                dem_cls[idx] = best_cls;
+            }
+        }
+    }
+}
+
+void terrain_rasterize_dem_v1(
+    int64_t count,
+    const TerrainVertex *points,
+    const uint8_t *keep_class,
+    int64_t rows,
+    int64_t cols,
+    double x_min,
+    double y_min,
+    double resolution,
+    float *dem_z,
+    uint8_t *dem_cls
+) {
+    if (count <= 0 || rows <= 0 || cols <= 0 || resolution <= 0.0) {
+        return;
+    }
+    double inv_res = 1.0 / resolution;
+    /* Match PDAL writers.gdal default circular search radius = resolution * sqrt(2). */
+    const double radius_sq = 2.0;
+    for (int64_t i = 0; i < count; i++) {
+        uint8_t cls = points[i].classification;
+        if (!keep_class[cls]) {
+            continue;
+        }
+        double fx = ((double)points[i].x - x_min) * inv_res - 0.5;
+        double fy = ((double)points[i].y - y_min) * inv_res - 0.5;
+        int64_t c0 = (fx >= 0.0) ? (int64_t)(fx + 0.5) : (int64_t)(fx - 0.5);
+        int64_t r0 = (fy >= 0.0) ? (int64_t)(fy + 0.5) : (int64_t)(fy - 0.5);
+        float z = points[i].z;
+
+        int64_t r_start = r0 - 1;
+        int64_t r_end = r0 + 1;
+        if (r_start < 0) {
+            r_start = 0;
+        }
+        if (r_end >= rows) {
+            r_end = rows - 1;
+        }
+
+        int64_t c_start = c0 - 1;
+        int64_t c_end = c0 + 1;
+        if (c_start < 0) {
+            c_start = 0;
+        }
+        if (c_end >= cols) {
+            c_end = cols - 1;
+        }
+
+        for (int64_t r = r_start; r <= r_end; r++) {
+            double dy = (double)r - fy;
+            double dy_sq = dy * dy;
+            if (dy_sq > radius_sq) {
+                continue;
+            }
+            int64_t row_off = r * cols;
+            for (int64_t c = c_start; c <= c_end; c++) {
+                double dx = (double)c - fx;
+                if (dx * dx + dy_sq <= radius_sq) {
+                    int64_t idx = row_off + c;
+                    if (z < dem_z[idx]) {
+                        dem_z[idx] = z;
+                        dem_cls[idx] = cls;
+                    }
+                }
+            }
+        }
+    }
+}
+

@@ -9,7 +9,7 @@ from viewer_config import (
     SIDEBAR_SECTIONS, center_pick_backend, default_folder, dem_folder, ensure_folder_settings,
     folder_cache, hillshade_folder, hillshade_script, load_folder_settings, merge_settings,
     mesh_settings, read_settings, satellite_cache_tile_distances, sidebar_sections,
-    sinkhole_settings,
+    sinkhole_settings, sinkholes_folder, sinkholes_script,
 )
 
 
@@ -28,8 +28,11 @@ class ViewerConfigTests(unittest.TestCase):
         self.assertIsNone(dem_folder({}, settings))
         self.assertEqual(hillshade_folder({}, settings), Path('/project/folder/hillshades'))
         self.assertIsNone(hillshade_script({}, settings))
+        self.assertIsNone(sinkholes_folder({}, settings))
+        self.assertIsNone(sinkholes_script({}, settings))
         for key, reader in (('dem_folder', dem_folder), ('hillshade_folder', hillshade_folder),
-                            ('hillshade_script', hillshade_script)):
+                            ('hillshade_script', hillshade_script),
+                            ('sinkholes_folder', sinkholes_folder), ('sinkholes_script', sinkholes_script)):
             self.assertIsNone(reader({key: None}, settings))
             self.assertEqual(reader({key: 'out/'}, settings), Path('/project/folder/out'))
             self.assertEqual(reader({key: '/qgis/out'}, settings), Path('/qgis/out'))
@@ -93,6 +96,7 @@ class ViewerConfigTests(unittest.TestCase):
             {'min_sinkhole_area': -1},
             {'min_depth_for_colormap': 6.0, 'max_depth_for_colormap': 6.0},
             {'colormap': 'not_a_colormap'},
+            {'rasterize_method': 'invalid'},
             {'hillshade_z_factor': 0},
             {'hillshade_altitude': 95},
             {'hillshade_overview_levels': [1]},
@@ -107,6 +111,10 @@ class ViewerConfigTests(unittest.TestCase):
             global_path = root / 'repo' / 'settings.yaml'
             global_path.parent.mkdir()
             global_path.write_text('point_size_px: 3\n', encoding='utf-8')
+            examples = global_path.parent / 'examples'
+            examples.mkdir()
+            for name in ('add_hillshade_to_qgis.py', 'add_sinkholes_to_qgis.py', 'sinkholes_layer_style.qml'):
+                (examples / name).write_text(f'# template {name}\n', encoding='utf-8')
             project = root / 'project'
             project.mkdir()
 
@@ -115,12 +123,18 @@ class ViewerConfigTests(unittest.TestCase):
             text = created.read_text(encoding='utf-8')
             self.assertIn(str(global_path.resolve()), text)
             self.assertIn('project folder', text.lower())
+            self.assertIn('# hillshade_script: add_hillshade_to_qgis.py', text)
+            self.assertIn('# sinkholes_script: add_sinkholes_to_qgis.py', text)
             self.assertEqual(read_settings(created, allow_empty=True), {})
+            for name in ('add_hillshade_to_qgis.py', 'add_sinkholes_to_qgis.py', 'sinkholes_layer_style.qml'):
+                self.assertEqual((project / name).read_text(encoding='utf-8'), f'# template {name}\n')
 
             custom = 'point_size_px: 7\n'
             created.write_text(custom, encoding='utf-8')
+            (project / 'add_hillshade_to_qgis.py').write_text('# customized\n', encoding='utf-8')
             ensure_folder_settings(project, global_path)
             self.assertEqual(created.read_text(encoding='utf-8'), custom)
+            self.assertEqual((project / 'add_hillshade_to_qgis.py').read_text(encoding='utf-8'), '# customized\n')
 
     def test_load_folder_settings_merges_overrides_and_preserves_globals(self):
         with tempfile.TemporaryDirectory() as tmp:

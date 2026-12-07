@@ -22,6 +22,19 @@ hillshade_folder: hillshades/
 # file's directory. Set to null to disable.
 hillshade_script: null
 
+# Optional directory where Terrain exports extracted sinkhole points as GeoJSON
+# (<tile>.geojson) when using Build hillshade & sinkholes (Ctrl+H). Relative
+# paths resolve from the settings.yaml file's directory. Set to null to disable.
+sinkholes_folder: null
+
+# Optional path to a Python script run automatically after sinkhole points are
+# exported to GeoJSON (for example, to add them to a QGIS project with styling).
+# Copy examples/add_sinkholes_to_qgis.py, edit the SCREAMING_SNAKE_CASE
+# constants at the top (QGIS_PROJECT_FILE, SINKHOLES_GROUP, SINKHOLES_STYLE_FILE),
+# and point sinkholes_script to your copy. Relative paths resolve from the
+# settings.yaml file's directory. Set to null to disable.
+sinkholes_script: null
+
 # Listed top to bottom. Set expanded to false to start a section collapsed.
 # Restart Terrain to apply changes. Omitted sections follow in their default order.
 sidebar_sections:
@@ -60,9 +73,11 @@ keys:
   jump_to_point: "Ctrl+K"
   toggle_orbit: "Ctrl+R"
   toggle_faces: "Ctrl+F"
-  toggle_dem: "Ctrl+D"
+  build_dem: "Ctrl+D"
+  toggle_dem: "Ctrl+E"
+  build_hillshade: "Ctrl+H"
   toggle_satellite: "Ctrl+G"
-  close: "Esc"
+  close: "Ctrl+Q"
 
 # Maximum distance from a left click to a point in screen pixels.
 selection_radius_px: 10
@@ -124,6 +139,14 @@ triangulation:
 sinkhole_extraction:
   # DEM grid cell size in source XY units (1.0 means 1m on meter-based tiles).
   resolution: 1.0
+
+  # How points are rasterized into DEM cells:
+  #   1x1          - strict 1x1 cell minimum-Z binning
+  #   1x1+adj4     - 1x1 binning, then fill only empty (NoData) cells from their
+  #                  4 orthogonal (N/S/E/W) neighbors (default)
+  #   circle_sqrt2 - circular search of radius resolution * sqrt(2) around each
+  #                  cell center (matches PDAL writers.gdal)
+  rasterize_method: "1x1+adj4"
 
   # LAS classification codes included when rasterizing the DEM.
   classifications: [1, 2, 7, 9, 21]
