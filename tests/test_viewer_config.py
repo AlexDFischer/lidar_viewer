@@ -345,3 +345,49 @@ class ViewerConfigTests(unittest.TestCase):
                 finally:
                     window.close()
                     app.processEvents()
+
+    def test_configure_linux_platform_theme(self):
+        from qt_viewer import configure_linux_platform_theme
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plugins_dir = Path(tmp)
+            themes_dir = plugins_dir / 'platformthemes'
+            themes_dir.mkdir()
+            (themes_dir / 'libqxdgdesktopportal.so').write_bytes(b'')
+
+            # Linux desktop with bundled portal-only Qt enables xdgdesktopportal.
+            env = {'WAYLAND_DISPLAY': 'wayland-0', 'XDG_CURRENT_DESKTOP': 'KDE'}
+            self.assertTrue(configure_linux_platform_theme(env=env, platform='linux', plugins_dir=plugins_dir))
+            self.assertEqual(env['QT_QPA_PLATFORMTHEME'], 'xdgdesktopportal')
+
+            # Works on non-KDE Linux desktops (e.g. GNOME) as well.
+            env = {'DISPLAY': ':0', 'XDG_CURRENT_DESKTOP': 'GNOME'}
+            self.assertTrue(configure_linux_platform_theme(env=env, platform='linux', plugins_dir=plugins_dir))
+            self.assertEqual(env['QT_QPA_PLATFORMTHEME'], 'xdgdesktopportal')
+
+            # Untouched on macOS and Windows.
+            for platform in ('darwin', 'win32'):
+                env = {'DISPLAY': ':0', 'XDG_CURRENT_DESKTOP': 'KDE'}
+                self.assertFalse(configure_linux_platform_theme(env=env, platform=platform, plugins_dir=plugins_dir))
+                self.assertNotIn('QT_QPA_PLATFORMTHEME', env)
+
+            # Respects explicit user overrides, including empty string.
+            for existing in ('kde', ''):
+                env = {'WAYLAND_DISPLAY': 'wayland-0', 'XDG_CURRENT_DESKTOP': 'KDE', 'QT_QPA_PLATFORMTHEME': existing}
+                self.assertFalse(configure_linux_platform_theme(env=env, platform='linux', plugins_dir=plugins_dir))
+                self.assertEqual(env['QT_QPA_PLATFORMTHEME'], existing)
+
+            # Skips offscreen and headless sessions.
+            for env in (
+                {'WAYLAND_DISPLAY': 'wayland-0', 'XDG_CURRENT_DESKTOP': 'KDE', 'QT_QPA_PLATFORM': 'offscreen'},
+                {'XDG_CURRENT_DESKTOP': 'KDE'},
+                {'WAYLAND_DISPLAY': 'wayland-0'},
+            ):
+                self.assertFalse(configure_linux_platform_theme(env=env, platform='linux', plugins_dir=plugins_dir))
+                self.assertNotIn('QT_QPA_PLATFORMTHEME', env)
+
+            # Skips when another native platform theme (e.g. system KDE/GTK) is available.
+            (themes_dir / 'KDEPlasmaPlatformTheme6.so').write_bytes(b'')
+            env = {'WAYLAND_DISPLAY': 'wayland-0', 'XDG_CURRENT_DESKTOP': 'KDE'}
+            self.assertFalse(configure_linux_platform_theme(env=env, platform='linux', plugins_dir=plugins_dir))
+            self.assertNotIn('QT_QPA_PLATFORMTHEME', env)

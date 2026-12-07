@@ -14,7 +14,9 @@ from time import perf_counter, time
 import numpy as np
 
 if find_spec('PySide6'):
-    from PySide6.QtCore import QPointF, QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal
+    from PySide6.QtCore import (
+        QLibraryInfo, QPointF, QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal,
+    )
     from PySide6.QtGui import (
         QAction, QColor, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette,
         QPen, QPixmap, QPolygonF, QSurfaceFormat,
@@ -28,7 +30,10 @@ if find_spec('PySide6'):
         QToolButton, QVBoxLayout, QWidget,
     )
 elif find_spec('PyQt6'):
-    from PyQt6.QtCore import QPointF, QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, Qt, QTimer, pyqtSignal as Signal
+    from PyQt6.QtCore import (
+        QLibraryInfo, QPointF, QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, Qt, QTimer,
+        pyqtSignal as Signal,
+    )
     from PyQt6.QtGui import (
         QAction, QColor, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette,
         QPen, QPixmap, QPolygonF, QSurfaceFormat,
@@ -4123,6 +4128,30 @@ class TerrainWindow(QMainWindow):
         super().closeEvent(event)
 
 
+def configure_linux_platform_theme(env=None, platform=None, plugins_dir=None):
+    """Use the XDG desktop portal theme on Linux when Qt only bundles the portal plugin."""
+    env = os.environ if env is None else env
+    platform = sys.platform if platform is None else platform
+    if not platform.startswith('linux'):
+        return False
+    if 'QT_QPA_PLATFORMTHEME' in env:
+        return False
+    if env.get('QT_QPA_PLATFORM') in {'offscreen', 'minimal', 'minimalegl', 'vnc'}:
+        return False
+    if not (env.get('DISPLAY') or env.get('WAYLAND_DISPLAY')) or not env.get('XDG_CURRENT_DESKTOP'):
+        return False
+    if plugins_dir is None:
+        plugins_dir = QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)
+    themes_dir = Path(plugins_dir) / 'platformthemes'
+    if not themes_dir.is_dir():
+        return False
+    plugins = sorted(path.name for path in themes_dir.iterdir() if path.is_file() and path.name.endswith('.so'))
+    if plugins != ['libqxdgdesktopportal.so']:
+        return False
+    env['QT_QPA_PLATFORMTHEME'] = 'xdgdesktopportal'
+    return True
+
+
 def run_qt(args):
     global_content = read_settings(SETTINGS_PATH)
     source_dirs = getattr(args, 'tile_dirs', None)
@@ -4144,6 +4173,7 @@ def run_qt(args):
     format.setDepthBufferSize(24)
     format.setSwapInterval(0 if args.benchmark else 1)
     QSurfaceFormat.setDefaultFormat(format)
+    configure_linux_platform_theme()
     app = QApplication([sys.argv[0]])
     app.setApplicationName('Terrain')
     app.setStyle('Fusion')
