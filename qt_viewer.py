@@ -69,9 +69,9 @@ from tile_scene import ScenePicker, TileBounds, tile_contains_xy, tile_extents, 
 from triangulation import available_cores, cached_mesh, mesh_path
 from viewer_config import (
     center_pick_backend, default_folder, dem_folder, ensure_folder_settings, folder_cache,
-    hillshade_folder, hillshade_script, load_folder_settings, mesh_settings, qgis_settings,
+    hillshade_folder, load_folder_settings, mesh_settings, qgis_settings,
     read_settings, satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
-    sinkholes_folder, sinkholes_script,
+    sinkholes_folder,
 )
 
 
@@ -144,9 +144,7 @@ class ViewerSettings:
         folder_base = Path(source) if source is not None and Path(source).is_absolute() else path
         self.dem_folder = dem_folder(content, folder_base)
         self.hillshade_folder = hillshade_folder(content, folder_base)
-        self.hillshade_script = hillshade_script(content, folder_base)
         self.sinkholes_folder = sinkholes_folder(content, folder_base)
-        self.sinkholes_script = sinkholes_script(content, folder_base)
         self.qgis_settings = qgis_settings(content, folder_base)
         self.point_size = content.get('point_size_px', DEFAULT_POINT_SIZE)
         if type(self.point_size) is not int or not 1 <= self.point_size <= self.MAX_POINT_SIZE:
@@ -3787,13 +3785,9 @@ class TerrainWindow(QMainWindow):
         if kind == 'hillshade':
             if view.keys.hillshade_folder is not None:
                 worker_args.extend(['--hillshade-folder', str(view.keys.hillshade_folder)])
-                if view.keys.hillshade_script is not None:
-                    worker_args.extend(['--hillshade-script', str(view.keys.hillshade_script)])
                 needs_meta = True
             if view.keys.sinkholes_folder is not None:
                 worker_args.extend(['--sinkholes-folder', str(view.keys.sinkholes_folder)])
-                if view.keys.sinkholes_script is not None:
-                    worker_args.extend(['--sinkholes-script', str(view.keys.sinkholes_script)])
                 needs_meta = True
             if view.keys.qgis_settings.get('project_file'):
                 worker_args.extend(['--qgis', json.dumps(view.keys.qgis_settings)])

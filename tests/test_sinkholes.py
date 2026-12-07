@@ -12,7 +12,7 @@ from lidar_classes import PALETTE
 from sinkhole_colormaps import colormap_rgb, depth_to_rgb
 from sinkholes import (
     build_dem, build_dem_mesh, cached_dem, compute_hillshade, extract_sinkholes, fill_depressions,
-    load_dem_data, rasterize_dem, run_hillshade_script, sanitized_qgis_env,
+    load_dem_data, rasterize_dem, run_qgis_add, sanitized_qgis_env,
 )
 from viewer_config import SINKHOLE_COLORMAPS, SINKHOLE_DEFAULTS
 
@@ -299,34 +299,45 @@ class SinkholeTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            record = root / 'received.txt'
-            script = root / 'post.py'
+            record = root / 'received.json'
+            script = root / 'custom_qgis.py'
             script.write_text(
-                f'import pathlib, sys\npathlib.Path({str(record)!r}).write_text(sys.argv[1], encoding="utf-8")\n',
+                f'import json, pathlib, sys\npathlib.Path({str(record)!r}).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")\n',
                 encoding='utf-8',
             )
             fake_tif = root / 'tile_hillshade.tif'
             fake_tif.write_bytes(b'tif')
-            run_hillshade_script(script, fake_tif, python_executable=sys.executable)
-            self.assertEqual(record.read_text(encoding='utf-8'), str(fake_tif))
+            fake_gj = root / 'tile.geojson'
+            fake_gj.write_text('{}', encoding='utf-8')
+            qgis_cfg = {
+                'project_file': str(root / 'map.qgz'),
+                'script': str(script),
+                'hillshades_group': 'hs',
+                'sinkholes_group': 'sh',
+                'sinkholes_style_file': '',
+                'python_path': None,
+            }
+            run_qgis_add(qgis_cfg, hillshade_path=fake_tif, sinkholes_path=fake_gj, python_executable=sys.executable)
+            argv = json.loads(record.read_text(encoding='utf-8'))
+            self.assertIn('--project', argv)
+            self.assertIn('--hillshades', argv)
+            self.assertIn(str(fake_tif), argv)
+            self.assertIn('--sinkholes', argv)
+            self.assertIn(str(fake_gj), argv)
 
             failing = root / 'fail.py'
             failing.write_text('import sys\nsys.exit("boom")\n', encoding='utf-8')
             with self.assertRaisesRegex(RuntimeError, 'boom'):
-                run_hillshade_script(failing, fake_tif, python_executable=sys.executable)
+                run_qgis_add({**qgis_cfg, 'script': str(failing)}, hillshade_path=fake_tif,
+                             python_executable=sys.executable)
 
-        # Verify the QGIS CLI scripts compile cleanly and accept CLI flags.
+        # Verify the unified QGIS script compiles cleanly and accepts CLI flags.
         examples_dir = Path(__file__).resolve().parents[1] / 'examples'
-        for name, tokens in (
-            ('add_to_qgis.py', ('--project', '--hillshades', '--sinkholes', '--sinkholes-style', '--qgis-python-path')),
-            ('add_hillshade_to_qgis.py', ('--project', '--group', '--qgis-python-path')),
-            ('add_sinkholes_to_qgis.py', ('--project', '--group', '--style', '--qgis-python-path')),
-        ):
-            example = examples_dir / name
-            source = example.read_text(encoding='utf-8')
-            compile(source, str(example), 'exec')
-            for token in tokens:
-                self.assertIn(token, source)
+        example = examples_dir / 'add_to_qgis.py'
+        source = example.read_text(encoding='utf-8')
+        compile(source, str(example), 'exec')
+        for token in ('--project', '--hillshades', '--sinkholes', '--sinkholes-style', '--qgis-python-path'):
+            self.assertIn(token, source)
         self.assertTrue((examples_dir / 'sinkholes_layer_style.qml').is_file())
 
     def test_sinkholes_geojson_export_and_combined_worker(self):

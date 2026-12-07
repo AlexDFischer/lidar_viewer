@@ -37,13 +37,12 @@ def _source_label(source):
 
 PROJECT_EXAMPLE_FILES = (
     'add_to_qgis.py',
-    'add_hillshade_to_qgis.py',
-    'add_sinkholes_to_qgis.py',
     'sinkholes_layer_style.qml',
 )
 
 QGIS_DEFAULTS = {
     'project_file': None,
+    'script': None,
     'hillshades_group': 'hillshades',
     'sinkholes_group': 'sinkholes',
     'sinkholes_style_file': None,
@@ -61,11 +60,10 @@ def folder_settings_template(global_settings_path):
         '#\n'
         '# dem_folder: null\n'
         '# hillshade_folder: hillshades/\n'
-        '# hillshade_script: add_hillshade_to_qgis.py\n'
         '# sinkholes_folder: sinkholes/\n'
-        '# sinkholes_script: add_sinkholes_to_qgis.py\n'
         '# qgis:\n'
         '#   project_file: null\n'
+        '#   script: add_to_qgis.py\n'
         '#   hillshades_group: "hillshades"\n'
         '#   sinkholes_group: "sinkholes"\n'
         '#   sinkholes_style_file: sinkholes_layer_style.qml\n'
@@ -164,16 +162,8 @@ def hillshade_folder(content, path):
     return _optional_folder(content, path, 'hillshade_folder')
 
 
-def hillshade_script(content, path):
-    return _optional_folder(content, path, 'hillshade_script')
-
-
 def sinkholes_folder(content, path):
     return _optional_folder(content, path, 'sinkholes_folder')
-
-
-def sinkholes_script(content, path):
-    return _optional_folder(content, path, 'sinkholes_script')
 
 
 def qgis_settings(content, path):
@@ -186,11 +176,12 @@ def qgis_settings(content, path):
     result = {**QGIS_DEFAULTS, **values}
     base_dir = Path(path).resolve().parent
 
-    project = result['project_file']
-    if project is not None:
-        if not isinstance(project, str) or not project.strip():
-            raise ValueError(f'{label}: qgis.project_file must be a file path or null.')
-        result['project_file'] = str((base_dir / Path(project).expanduser()).resolve())
+    for key in ('project_file', 'script'):
+        value = result[key]
+        if value is not None:
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f'{label}: qgis.{key} must be a file path or null.')
+            result[key] = str((base_dir / Path(value).expanduser()).resolve())
 
     for key in ('hillshades_group', 'sinkholes_group'):
         group = result[key]

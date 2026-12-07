@@ -13,21 +13,10 @@ dem_folder: null
 # the settings.yaml file's directory. Set to null to disable hillshade export.
 hillshade_folder: hillshades/
 
-# Optional path to a custom Python script run after Build hillshade exports a
-# GeoTIFF. Leave null to use Terrain's built-in QGIS integration when
-# qgis.project_file is configured below. Relative paths resolve from the
-# settings.yaml file's directory.
-hillshade_script: null
-
 # Optional directory where Terrain exports extracted sinkhole points as GeoJSON
 # (<tile>.geojson) when using Build hillshade & sinkholes (Ctrl+H). Relative
 # paths resolve from the settings.yaml file's directory. Set to null to disable.
 sinkholes_folder: null
-
-# Optional path to a custom Python script run after sinkhole points are
-# exported to GeoJSON. Leave null to use Terrain's built-in QGIS integration
-# when qgis.project_file is configured below.
-sinkholes_script: null
 
 # Optional QGIS integration. When project_file is set, Terrain automatically
 # adds newly exported hillshades and/or sinkhole GeoJSON layers to that QGIS
@@ -35,6 +24,9 @@ sinkholes_script: null
 # directory. Set project_file to null to disable.
 qgis:
   project_file: null
+  # Leave null to use Terrain's bundled examples/add_to_qgis.py, or point to
+  # your own customized copy (e.g. add_to_qgis.py in a project folder).
+  script: null
   hillshades_group: "hillshades"
   sinkholes_group: "sinkholes"
   # Leave null to use Terrain's bundled examples/sinkholes_layer_style.qml,

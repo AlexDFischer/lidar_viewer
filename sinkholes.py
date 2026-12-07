@@ -452,39 +452,13 @@ def sanitized_qgis_env(base_env=None):
     return env
 
 
-def run_hillshade_script(script_path, hillshade_path, *, python_executable=None):
-    """Run the user-configured post-hillshade Python script with the new GeoTIFF path."""
-    return run_post_script(script_path, hillshade_path, label='Hillshade', python_executable=python_executable)
-
-
-def run_post_script(script_path, output_path, *, label='Post-export', extra_args=(), python_executable=None):
-    """Run a user-configured Python script with the exported file path in a sanitized QGIS env."""
-    script = Path(script_path)
-    if not script.is_file():
-        raise RuntimeError(f'{label} script not found: {script}')
-    python_exe = python_executable or find_qgis_python_executable()
-    result = subprocess.run(
-        [python_exe, str(script), *extra_args, str(output_path)],
-        env=sanitized_qgis_env(),
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        details = (result.stderr or result.stdout or '').strip()
-        raise RuntimeError(
-            f'{label} script {script.name} failed (exit {result.returncode})'
-            + (f': {details}' if details else '.')
-        )
-    return result
-
-
 def run_qgis_add(qgis_cfg, *, hillshade_path=None, sinkholes_path=None, python_executable=None):
     """Add exported hillshade and/or sinkhole layers to a QGIS project in one PyQGIS invocation."""
     project_file = qgis_cfg.get('project_file') if isinstance(qgis_cfg, dict) else None
     if not project_file or (hillshade_path is None and sinkholes_path is None):
         return None
     examples_dir = Path(__file__).resolve().parent / 'examples'
-    script = examples_dir / 'add_to_qgis.py'
+    script = Path(qgis_cfg['script']) if qgis_cfg.get('script') else (examples_dir / 'add_to_qgis.py')
     if not script.is_file():
         raise RuntimeError(f'QGIS integration script not found: {script}')
     cli_args = ['--project', str(project_file)]
@@ -858,9 +832,7 @@ def main():
     parser.add_argument('settings')
     parser.add_argument('--dem-folder', type=Path)
     parser.add_argument('--hillshade-folder', type=Path)
-    parser.add_argument('--hillshade-script', type=Path)
     parser.add_argument('--sinkholes-folder', type=Path)
-    parser.add_argument('--sinkholes-script', type=Path)
     parser.add_argument('--qgis')
     parser.add_argument('--tile-name')
     parser.add_argument('--srs')
@@ -883,8 +855,8 @@ def main():
             dem_folder=args.dem_folder, tile_name=args.tile_name, srs=srs,
         )
         payload = dict(dem=str(path), sinkholes=sinkhole_count, triangles=triangle_count)
-        qgis_hillshade = None
-        qgis_sinkholes = None
+        hillshade_path = None
+        sinkholes_path = None
         if args.hillshade_folder is not None:
             data = load_dem_data(path)
             progress('Generating hillshade', 0, 0)
@@ -896,20 +868,6 @@ def main():
                 srs=srs, overview_levels=settings.get('hillshade_overview_levels', (2, 4, 8, 16, 32)),
             )
             payload['hillshade'] = str(hillshade_path)
-            if args.hillshade_script is not None:
-                progress('Running hillshade script', 0, 0)
-                extra = []
-                if qgis_cfg and qgis_cfg.get('project_file'):
-                    extra.extend([
-                        '--project', str(qgis_cfg['project_file']),
-                        '--group', qgis_cfg.get('hillshades_group') or '',
-                    ])
-                    if qgis_cfg.get('python_path'):
-                        extra.extend(['--qgis-python-path', str(qgis_cfg['python_path'])])
-                run_post_script(args.hillshade_script, hillshade_path, label='Hillshade', extra_args=extra)
-                payload['hillshade_script'] = str(args.hillshade_script)
-            else:
-                qgis_hillshade = hillshade_path
         if args.sinkholes_folder is not None:
             data = load_dem_data(path)
             progress('Extracting sinkhole points', 0, 0)
@@ -917,30 +875,12 @@ def main():
                 data['dem_z'], data['dem_depth'], data['x_min'], data['y_min'], data['resolution'], info['origin'],
             )
             geojson_path = Path(args.sinkholes_folder) / f'{args.tile_name or args.vertices.stem}.geojson'
-            written = write_sinkholes_geojson(geojson_path, points, info, settings, srs=srs)
-            if written is not None:
-                payload['sinkholes_geojson'] = str(written)
-                if args.sinkholes_script is not None:
-                    progress('Running sinkholes script', 0, 0)
-                    extra = []
-                    if qgis_cfg and qgis_cfg.get('project_file'):
-                        style = qgis_cfg.get('sinkholes_style_file')
-                        if style is None:
-                            style = str(Path(__file__).resolve().parent / 'examples' / 'sinkholes_layer_style.qml')
-                        extra.extend([
-                            '--project', str(qgis_cfg['project_file']),
-                            '--group', qgis_cfg.get('sinkholes_group') or '',
-                            '--style', str(style),
-                        ])
-                        if qgis_cfg.get('python_path'):
-                            extra.extend(['--qgis-python-path', str(qgis_cfg['python_path'])])
-                    run_post_script(args.sinkholes_script, written, label='Sinkholes', extra_args=extra)
-                    payload['sinkholes_script'] = str(args.sinkholes_script)
-                else:
-                    qgis_sinkholes = written
-        if qgis_cfg and qgis_cfg.get('project_file') and (qgis_hillshade or qgis_sinkholes):
+            sinkholes_path = write_sinkholes_geojson(geojson_path, points, info, settings, srs=srs)
+            if sinkholes_path is not None:
+                payload['sinkholes_geojson'] = str(sinkholes_path)
+        if qgis_cfg and qgis_cfg.get('project_file') and (hillshade_path or sinkholes_path):
             progress('Updating QGIS project', 0, 0)
-            run_qgis_add(qgis_cfg, hillshade_path=qgis_hillshade, sinkholes_path=qgis_sinkholes)
+            run_qgis_add(qgis_cfg, hillshade_path=hillshade_path, sinkholes_path=sinkholes_path)
             payload['qgis_project'] = str(qgis_cfg['project_file'])
         print(json.dumps(payload), flush=True)
     except Exception as error:
