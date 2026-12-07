@@ -63,11 +63,12 @@ from satellite import (
     save_satellite_options, zoom_for_distance,
 )
 from spatial_tiles import Blocks, source_row_dtype, source_rows_path, spatial_path
+from sinkholes import build_dem_mesh, cached_dem, dem_path, load_dem_data
 from tile_scene import ScenePicker, TileBounds, tile_contains_xy, tile_extents, tile_matrix
 from triangulation import available_cores, cached_mesh, mesh_path
 from viewer_config import (
     center_pick_backend, default_folder, folder_cache, mesh_settings, read_settings,
-    satellite_cache_tile_distances, sidebar_sections,
+    satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
 )
 
 
@@ -89,7 +90,7 @@ class ViewerSettings:
     DEFAULT_SHORTCUTS = {
         'open_folder': 'Ctrl+Shift+O', 'copy_coordinate': 'Ctrl+C',
         'jump_to_point': 'Ctrl+K', 'toggle_orbit': 'Ctrl+R', 'toggle_faces': 'Ctrl+F',
-        'toggle_satellite': 'Ctrl+G',
+        'toggle_dem': 'Ctrl+D', 'toggle_satellite': 'Ctrl+G',
     }
     MODIFIER_KEYS = {
         Qt.Key.Key_Shift: Qt.KeyboardModifier.ShiftModifier,
@@ -140,6 +141,7 @@ class ViewerSettings:
             raise ValueError(f'{path.name}: point_size_px must be an integer from 1 to {self.MAX_POINT_SIZE}.')
         self.sidebar_sections = sidebar_sections(content, path)
         self.mesh_settings = mesh_settings(content, path.name)
+        self.sinkhole_settings = sinkhole_settings(content, path.name)
         self.satellite_cache_tile_distances = satellite_cache_tile_distances(content, path)
 
     @staticmethod
@@ -1848,6 +1850,25 @@ class Sidebar(QScrollArea):
         mesh_layout.addWidget(self.mesh_progress)
         mesh_layout.addWidget(QLabel(f'{keys.label("toggle_faces")}  ·  Points / faces'))
 
+        sinkholes = SidebarSection('Sinkhole extraction')
+        dem_layout = QVBoxLayout(sinkholes.body)
+        self.build_dem_button = QPushButton('Build DEM')
+        self.build_dem_button.setEnabled(False)
+        self.build_dem_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        dem_layout.addWidget(self.build_dem_button)
+        self.dem_tile = ElidedLabel()
+        self.dem_tile.hide()
+        dem_layout.addWidget(self.dem_tile)
+        self.dem_status = QLabel('Open a point cloud to extract sinkholes.')
+        self.dem_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.dem_status.setWordWrap(True)
+        self.dem_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        dem_layout.addWidget(self.dem_status)
+        self.dem_progress = QProgressBar()
+        self.dem_progress.hide()
+        dem_layout.addWidget(self.dem_progress)
+        dem_layout.addWidget(QLabel(f'{keys.label("toggle_dem")}  ·  Points / DEM'))
+
         navigation = SidebarSection('Navigation')
         control_layout = QFormLayout(navigation.body)
         control_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -1883,6 +1904,7 @@ class Sidebar(QScrollArea):
             'jump_to_point': self.jump_section,
             'selected_point': self.selection,
             'triangulation': triangulation,
+            'sinkhole_extraction': sinkholes,
             'navigation': navigation,
         }
         for section, expanded in keys.sidebar_sections:
@@ -1965,6 +1987,10 @@ class Sidebar(QScrollArea):
         self.mesh_status.setText(message)
         self.mesh_status.setToolTip(message)
 
+    def show_dem_status(self, message):
+        self.dem_status.setText(message)
+        self.dem_status.setToolTip(message)
+
     def copy_coordinate(self):
         coordinate = self.selected_coordinate.text()
         QApplication.clipboard().setText(coordinate)
@@ -2015,6 +2041,7 @@ class TerrainViewport(QOpenGLWidget):
     point_clicked = Signal(object)
     satellite_failed = Signal(str, str)
     mesh_failed = Signal(str, str)
+    dem_failed = Signal(str, str)
     point_size_changed = Signal(int)
     residents_changed = Signal()
     neighbor_failed = Signal(str, str)
@@ -2034,10 +2061,12 @@ class TerrainViewport(QOpenGLWidget):
         self.failed_tiles = set()
         self.selected_path = None
         self.drawn_faces = frozenset()
+        self.drawn_dems = frozenset()
         self.satellite_enabled = False
         self.satellite_images = {}
         self.satellite_faces = ()
         self.show_faces = False
+        self.show_dem = False
         self.held = {}
         self.orbit_enabled = False
         self.orbit_pivot = None
@@ -2198,6 +2227,17 @@ class TerrainViewport(QOpenGLWidget):
 
     def set_faces(self, enabled):
         self.show_faces = enabled
+        if enabled:
+            self.show_dem = False
+        if self.camera is not None:
+            self.camera.center_point = None
+            self.orbit_pivot = None
+        self.change_view()
+
+    def set_dem(self, enabled):
+        self.show_dem = enabled
+        if enabled:
+            self.show_faces = False
         if self.camera is not None:
             self.camera.center_point = None
             self.orbit_pivot = None
@@ -2293,8 +2333,10 @@ class TerrainViewport(QOpenGLWidget):
         matrix = self.view_matrix()
         drawn = set()
         faces_drawn = set()
+        dems_drawn = set()
         satellite_faces = []
         uploaded_mesh = False
+        uploaded_dem = False
         self.renderer.clear_frame(width, height)
         eye = self.camera.vantage()[:2]
         for path in sorted(self.wanted_tiles, key=lambda tile: tile == self.selected_path):
@@ -2305,6 +2347,7 @@ class TerrainViewport(QOpenGLWidget):
                 renderer.set_hidden_classes(self.hidden)
             tile = self.tiles[path]
             mesh = tile.get('mesh')
+            dem_info = tile.get('dem')
             payload = self.tile_payload(path)
             if (self.show_faces and mesh is not None and mesh[1] and tile['mesh_vertices'] == payload['vertices'] and
                     not tile.get('mesh_upload_failed') and not renderer.mesh_buffer.value):
@@ -2317,9 +2360,31 @@ class TerrainViewport(QOpenGLWidget):
                     except (OSError, ValueError, RuntimeError) as error:
                         tile['mesh_upload_failed'] = True
                         self.mesh_failed.emit(path, str(error))
-            faces = self.show_faces and bool(renderer.mesh_buffer.value)
+            if (self.show_dem and dem_info is not None and dem_info[2] and tile.get('dem_vertices') == payload['vertices']
+                    and not tile.get('dem_upload_failed') and not renderer.dem_buffer.value):
+                if uploaded_dem:
+                    self.update()
+                else:
+                    uploaded_dem = True
+                    try:
+                        data = load_dem_data(dem_info[0])
+                        verts, tri_count, blocks = build_dem_mesh(
+                            data['dem_z'], data['dem_cls'], data['dem_depth'],
+                            data['x_min'], data['y_min'], data['resolution'],
+                            self.keys.palette, self.keys.sinkhole_settings,
+                            class_counts=renderer.class_counts,
+                        )
+                        if tri_count:
+                            renderer.upload_dem(verts, tri_count, blocks)
+                    except (OSError, ValueError, RuntimeError) as error:
+                        tile['dem_upload_failed'] = True
+                        self.dem_failed.emit(path, str(error))
+            dem = self.show_dem and bool(renderer.dem_buffer.value)
+            faces = self.show_faces and not dem and bool(renderer.mesh_buffer.value)
             if faces:
                 faces_drawn.add(path)
+            if dem:
+                dems_drawn.add(path)
             local_matrix = matrix if path == anchor else tile_matrix(matrix, tile['shift'])
             selected = self.selected_vertex if path == (self.selected_path or anchor) else None
             limit = (eye - self.tiles[path]['shift'][:2], self.tile_edge) if len(self.tiles) > 1 else None
@@ -2330,14 +2395,16 @@ class TerrainViewport(QOpenGLWidget):
                 self.satellite_images.pop(path, None)
                 self.satellite_failed.emit(path, str(error))
             primitives = renderer.draw(width, height, local_matrix, self.mode, self.point_size_pixels(),
-                                       selected, self.devicePixelRatioF(), faces=faces, clear=False, limit=limit)
+                                       selected, self.devicePixelRatioF(), faces=faces, dem=dem, clear=False,
+                                       limit=limit)
             if faces and primitives:
                 satellite_faces.append(path)
             drawn.add(path)
         self.satellite_faces = tuple(satellite_faces)
         drawn_tiles = tuple(path for path in self.wanted_tiles if path in drawn)
-        if faces_drawn != self.drawn_faces:
+        if faces_drawn != self.drawn_faces or dems_drawn != self.drawn_dems:
             self.drawn_faces = frozenset(faces_drawn)
+            self.drawn_dems = frozenset(dems_drawn)
             self.camera.center_point = None
             self.orbit_pivot = None
         if drawn_tiles != self.drawn_tiles:
@@ -2573,6 +2640,10 @@ class TerrainWindow(QMainWindow):
         self.mesh_prepare = TileLoader(cache_dir, self)
         self.mesh_job = None
         self.mesh_panel_path = None
+        self.dem_loader = TileLoader(cache_dir, self)
+        self.dem_prepare = TileLoader(cache_dir, self)
+        self.dem_job = None
+        self.dem_panel_path = None
         self.details_loader.ready.connect(self.show_point_details)
         self.details_loader.failed.connect(self.point_details_failed)
         folder = args.tile.parent if args.tile is not None else self.tile_directories[0]
@@ -2632,6 +2703,20 @@ class TerrainWindow(QMainWindow):
             self.mesh_loader.ready.connect(self.mesh_ready)
             self.mesh_loader.failed.connect(self.mesh_failed)
             self.viewport.mesh_failed.connect(self.mesh_upload_failed)
+            dem_action = QAction('Switch points / DEM', self)
+            dem_action.setShortcut(keys.shortcuts['toggle_dem'])
+            dem_action.setAutoRepeat(False)
+            dem_action.triggered.connect(self.toggle_dem)
+            self.addAction(dem_action)
+            self.sidebar.build_dem_button.clicked.connect(self.build_dem_or_toggle)
+            self.dem_prepare.progress.connect(self.sidebar.show_dem_status)
+            self.dem_prepare.ready.connect(self.start_dem_worker)
+            self.dem_prepare.failed.connect(self.dem_failed)
+            self.dem_loader.progress.connect(self.sidebar.show_dem_status)
+            self.dem_loader.progress_counts.connect(self.update_dem_progress)
+            self.dem_loader.ready.connect(self.dem_ready)
+            self.dem_loader.failed.connect(self.dem_failed)
+            self.viewport.dem_failed.connect(self.dem_upload_failed)
             orbit_action = QAction('Orbit with arrow keys', self)
             orbit_action.setShortcut(keys.shortcuts['toggle_orbit'])
             orbit_action.setAutoRepeat(False)
@@ -2743,7 +2828,8 @@ class TerrainWindow(QMainWindow):
     def open_folder(self, folder):
         nav = self.navigation_downloads
         dialog = self.download_dialog
-        if (self.loading or self.mesh_job is not None or nav.phase in ('download', 'catalog')
+        if (self.loading or self.mesh_job is not None or self.dem_job is not None
+                or nav.phase in ('download', 'catalog')
                 or (dialog is not None and dialog.operation is not None)):
             self.statusBar().showMessage('Wait for the current operation to finish before opening a folder.', 6000)
             return
@@ -2771,7 +2857,8 @@ class TerrainWindow(QMainWindow):
         for worker in (self.neighbor_loader, self.details_loader):
             worker.stop()
         for worker in (self.loader, self.catalog_loader, self.neighbor_loader, self.details_loader,
-                       self.mesh_loader, self.mesh_prepare, nav.worker, nav.catalog, nav.local):
+                       self.mesh_loader, self.mesh_prepare, self.dem_loader, self.dem_prepare,
+                       nav.worker, nav.catalog, nav.local):
             worker.cache_dir = cache
             worker.closing = False
         self.viewport.clear_scene()
@@ -2779,6 +2866,7 @@ class TerrainWindow(QMainWindow):
         self.sidebar.show_selection()
         self.clear_scene_readouts()
         self.update_mesh_panel()
+        self.update_dem_panel()
         self.tile_directories = (folder,)
         self.directory = folder
         if dialog is not None:
@@ -2964,8 +3052,13 @@ class TerrainWindow(QMainWindow):
         if self.mesh_job is not None:
             self.mesh_prepare.terminate()
             self.mesh_loader.terminate()
+        if self.dem_job is not None:
+            self.dem_prepare.terminate()
+            self.dem_loader.terminate()
         self.load_cached_mesh(payload['path'], payload['vertices'])
+        self.load_cached_dem(payload['path'], payload['vertices'])
         self.update_mesh_panel()
+        self.update_dem_panel()
         self.update_tile_status()
         if self.startup_crs_skipped:
             self.show_toast(f'{self.startup_crs_skipped:,} cached tiles use another CRS. Open them separately.')
@@ -3076,9 +3169,12 @@ class TerrainWindow(QMainWindow):
             self.start_jump(path, xy, picker)
         if path in view.wanted_tiles:
             self.load_cached_mesh(path, payload['vertices'])
+            self.load_cached_dem(path, payload['vertices'])
             view.neighbors[path] = payload
             if path == self.mesh_target() and self.mesh_job is None:
                 self.update_mesh_panel()
+            if path == self.mesh_target() and self.dem_job is None:
+                self.update_dem_panel()
             view.update()
 
     def neighbor_ready(self, payload):
@@ -3143,6 +3239,21 @@ class TerrainWindow(QMainWindow):
         tile['mesh_vertices'] = vertices
         return count
 
+    def load_cached_dem(self, path, vertices):
+        tile = self.viewport.tiles[path]
+        if tile.get('dem_vertices') != vertices:
+            tile.pop('dem_upload_failed', None)
+        target = dem_path(vertices, self.viewport.keys.sinkhole_settings)
+        cached = cached_dem(target)
+        if cached is None:
+            tile.pop('dem', None)
+            tile.pop('dem_vertices', None)
+            return None
+        sinkhole_count, triangle_count = cached
+        tile['dem'] = target, sinkhole_count, triangle_count
+        tile['dem_vertices'] = vertices
+        return sinkhole_count, triangle_count
+
     def show_tile_menu(self, paths, position):
         view = self.viewport
         paths = [path for path in paths if path in view.tiles]
@@ -3182,8 +3293,10 @@ class TerrainWindow(QMainWindow):
             vertices = (payload['vertices'] if payload is not None else
                         spatial_path(packed_path(Path(path), self.loader.cache_dir.resolve())))
             count = self.load_cached_mesh(path, vertices)
+            dem_cached = self.load_cached_dem(path, vertices)
         except OSError:
             count = None
+            dem_cached = None
         if count is None:
             build = menu.addAction('Build triangulation')
             build.setEnabled(self.mesh_job is None and not self.loading)
@@ -3192,6 +3305,16 @@ class TerrainWindow(QMainWindow):
             ready = menu.addAction(f'Triangulation ready · {count:,} triangles' if count
                                    else 'No triangles passed the gap filters')
             ready.setEnabled(False)
+        if dem_cached is None:
+            build_dem = menu.addAction('Build DEM')
+            build_dem.setEnabled(self.dem_job is None and not self.loading)
+            build_dem.triggered.connect(lambda checked: self.build_tile_dem(path))
+        else:
+            sinkhole_count, tri_count = dem_cached
+            ready_dem = menu.addAction(
+                f'DEM ready · {sinkhole_count:,} sinkholes' if tri_count else 'DEM has no triangles'
+            )
+            ready_dem.setEnabled(False)
         menu.addSeparator()
         menu.addAction('Close tile', lambda: self.close_tile(path)).setEnabled(not self.loading)
 
@@ -3229,9 +3352,13 @@ class TerrainWindow(QMainWindow):
         if self.mesh_job is not None and self.mesh_job[1] == path:
             self.mesh_prepare.terminate()
             self.mesh_loader.terminate()
+        if self.dem_job is not None and self.dem_job[1] == path:
+            self.dem_prepare.terminate()
+            self.dem_loader.terminate()
         self.sidebar.overview.set_tiles(view.tiles)
         self.update_tile_status()
         self.update_mesh_panel()
+        self.update_dem_panel()
         if view.tiles:
             view.change_view()
         else:
@@ -3399,6 +3526,142 @@ class TerrainWindow(QMainWindow):
         view.set_faces(not view.show_faces)
         if self.mesh_job is None:
             self.update_mesh_panel()
+        if self.dem_job is None:
+            self.update_dem_panel()
+
+    def update_dem_panel(self):
+        view = self.viewport
+        job = self.dem_job
+        busy = job is not None
+        path = self.mesh_target()
+        self.dem_panel_path = path
+        tile = view.tiles.get(path, {})
+        dem_info = tile.get('dem')
+        sinkhole_count = dem_info[1] if dem_info is not None else None
+        tri_count = dem_info[2] if dem_info is not None else None
+        button = self.sidebar.build_dem_button
+        enabled = path is not None and not busy and tri_count != 0
+        label = 'Build DEM'
+        status = ''
+        if busy:
+            label = 'Building DEM…'
+            status = 'Preparing tile…'
+        elif tri_count:
+            label = 'Show points' if view.show_dem else 'Show DEM'
+            noun = 'sinkhole' if sinkhole_count == 1 else 'sinkholes'
+            status = f'{sinkhole_count:,} {noun} · {tri_count:,} triangles ready'
+            if tile.get('dem_upload_failed'):
+                status += '\nDEM upload failed. See terminal for details.'
+        elif tri_count == 0:
+            status = 'No DEM triangles could be built for the selected classifications.'
+        elif not view.tiles:
+            status = 'Open a point cloud to extract sinkholes.'
+        elif path is None:
+            status = 'Move closer to a tile or choose one in Tile overview.'
+        if not busy and path is not None:
+            mode = 'DEM enabled' if view.show_dem else ('Faces enabled' if view.show_faces else 'Points enabled')
+            if view.show_dem and tri_count is None:
+                mode += ' · Showing points until this tile has a DEM'
+            status = f'{status}\n{mode}' if status else mode
+        button.setText(label)
+        button.setEnabled(enabled)
+        if enabled:
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            button.unsetCursor()
+        self.sidebar.show_dem_status(status)
+        display_path = job[1] if busy else path
+        show_name = busy or (path is not None and len(view.tiles) > 1)
+        self.sidebar.dem_tile.setVisible(show_name)
+        if show_name:
+            self.sidebar.dem_tile.set_full_text(Path(display_path).name)
+        self.sidebar.dem_progress.setVisible(busy)
+        if busy:
+            self.sidebar.dem_progress.setRange(0, 0)
+
+    def update_dem_progress(self, done, total):
+        if (self.dem_job is not None and self.dem_job[0] is self.viewport.tiles and
+                self.dem_job[1] in self.viewport.tiles):
+            if total:
+                self.sidebar.dem_progress.setRange(0, total)
+                self.sidebar.dem_progress.setValue(done)
+            else:
+                self.sidebar.dem_progress.setRange(0, 0)
+
+    def build_dem_or_toggle(self):
+        view = self.viewport
+        path = self.mesh_target()
+        if path is not None:
+            if view.tiles[path].get('dem') is not None:
+                self.toggle_dem()
+            else:
+                self.build_tile_dem(path)
+
+    def build_tile_dem(self, path):
+        view = self.viewport
+        if self.dem_job is not None or self.loading or path not in view.tiles:
+            return
+        self.dem_job = view.tiles, path, None
+        self.update_dem_panel()
+        payload = view.tile_payload(path)
+        if payload is None:
+            self.dem_prepare.load(path)
+        else:
+            self.start_dem_worker(payload)
+
+    def start_dem_worker(self, payload):
+        scene, path, _ = self.dem_job
+        view = self.viewport
+        if scene is not view.tiles or path not in scene or path != payload['path']:
+            self.dem_job = None
+            self.update_dem_panel()
+            return
+        vertices = Path(payload['vertices'])
+        self.dem_job = scene, path, vertices
+        self.sidebar.show_dem_status('Starting DEM worker…')
+        self.dem_loader.run_worker(sys.executable, [
+            '-m', 'sinkholes', str(vertices),
+            json.dumps(payload['info']), json.dumps(view.keys.sinkhole_settings),
+        ])
+
+    def dem_ready(self, _payload):
+        job, self.dem_job = self.dem_job, None
+        view = self.viewport
+        error = None
+        if job is not None and job[0] is view.tiles and job[1] in view.tiles:
+            _, path, vertices = job
+            tile = view.tile_payload(path)
+            if tile is None or tile['vertices'] == vertices:
+                if self.load_cached_dem(path, vertices) is None:
+                    error = 'The DEM cache could not be read.'
+                view.update()
+        self.update_dem_panel()
+        if error is not None:
+            self.sidebar.show_dem_status(error)
+
+    def dem_failed(self, message):
+        job, self.dem_job = self.dem_job, None
+        self.update_dem_panel()
+        if job is not None and job[0] is self.viewport.tiles and job[1] in self.viewport.tiles:
+            name = Path(job[1]).name
+            self.sidebar.show_dem_status(f'{name}: {message}')
+            self.show_toast(f'Could not build the DEM for {name}.')
+
+    def dem_upload_failed(self, path, message):
+        name = Path(path).name
+        print(f'Terrain DEM upload ({name}): {message}', file=sys.stderr, flush=True)
+        if self.dem_job is None and path == self.mesh_target():
+            self.update_dem_panel()
+        self.statusBar().showMessage('DEM upload failed. See terminal for details.', 5000)
+        self.show_toast(f'Could not display the DEM for {name}.')
+
+    def toggle_dem(self):
+        view = self.viewport
+        view.set_dem(not view.show_dem)
+        if self.dem_job is None:
+            self.update_dem_panel()
+        if self.mesh_job is None:
+            self.update_mesh_panel()
 
     def refresh_view(self):
         if self.georef is None:
@@ -3407,6 +3670,8 @@ class TerrainWindow(QMainWindow):
         view.update_neighborhood()
         if self.mesh_job is None and self.mesh_panel_path != self.mesh_target():
             self.update_mesh_panel()
+        if self.dem_job is None and self.dem_panel_path != self.mesh_target():
+            self.update_dem_panel()
         self.refresh_overview()
         self.load_next_neighbor()
         self.show_coordinates()
@@ -3658,6 +3923,8 @@ class TerrainWindow(QMainWindow):
         self.details_loader.stop()
         self.mesh_loader.stop()
         self.mesh_prepare.stop()
+        self.dem_loader.stop()
+        self.dem_prepare.stop()
         if self.pick_worker is not None:
             self.pick_timer.stop()
             self.fps_timer.stop()

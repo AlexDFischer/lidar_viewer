@@ -5,6 +5,7 @@ platforms = ["linux-64"]
 
 [dependencies]
 python = "3.13.*"
+c-compiler = "*"
 numpy = "*"
 pyyaml = "*"
 scipy = "*"
@@ -16,5 +17,9 @@ proj = ">=9,<10"
 sdl2 = ">=2,<3"
 
 [tasks]
-terrain = { cmd = "env -u POINT_CLOUD_PDAL_PYTHON python -m native_viewer" }
-test-viewer = { cmd = "python -m unittest discover -s tests" }
+build-point-scan = { cmd = "mkdir -p .cache && cc -std=c11 -O3 -fPIC -ffp-contract=off -Wall -Wextra -shared point_scan.c -o .cache/point_scan.so", inputs = ["point_scan.c", "pixi.toml"], outputs = [".cache/point_scan.so"] }
+build-steep-faces = { cmd = "mkdir -p .cache && cc -std=c11 -O3 -fPIC -ffp-contract=off -Wall -Wextra -shared steep_faces.c -o .cache/steep_faces.so", inputs = ["steep_faces.c", "pixi.toml"], outputs = [".cache/steep_faces.so"] }
+build-fill-dem = { cmd = "mkdir -p .cache && cc -std=c11 -O3 -fPIC -ffp-contract=off -Wall -Wextra -shared fill_dem.c -o .cache/fill_dem.so", inputs = ["fill_dem.c", "pixi.toml"], outputs = [".cache/fill_dem.so"] }
+build-kernels = { depends-on = ["build-point-scan", "build-steep-faces", "build-fill-dem"] }
+terrain = { cmd = "env -u POINT_CLOUD_PDAL_PYTHON python -m native_viewer", depends-on = ["build-kernels"] }
+test-viewer = { cmd = "python -m unittest discover -s tests", depends-on = ["build-kernels"] }

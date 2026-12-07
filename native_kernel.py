@@ -1,38 +1,26 @@
-"""Load optional Linux kernels built with the host C compiler."""
+"""Load prebuilt C kernels from viewer/.cache/."""
 import ctypes
 from pathlib import Path
-import subprocess
 import sys
 
 
 def load_kernel(name, symbol, argtypes, restype=None):
     if sys.platform != 'linux':
-        return None
+        raise RuntimeError(f'Compiled C kernel {name!r} is only supported on Linux.')
     directory = Path(__file__).resolve().parent
     library = directory / '.cache' / f'{name}.so'
-    source = directory / f'{name}.c'
-    builder = directory / 'build-kernel.sh'
-
-    def load():
-        try:
-            kernel = getattr(ctypes.CDLL(str(library)), symbol)
-        except (OSError, AttributeError):
-            return None
-        kernel.argtypes = argtypes
-        kernel.restype = restype
-        return kernel
-
+    if not library.is_file():
+        raise RuntimeError(
+            f'Compiled C kernel {library} not found. '
+            f'Run `pixi run build-kernels` to build it.'
+        )
     try:
-        current = library.stat().st_mtime_ns >= max(source.stat().st_mtime_ns, builder.stat().st_mtime_ns)
-    except OSError:
-        current = False
-    if current:
-        kernel = load()
-        if kernel is not None:
-            return kernel
-    try:
-        subprocess.run([str(builder), name], check=True, timeout=10,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return load()
+        kernel = getattr(ctypes.CDLL(str(library)), symbol)
+    except (OSError, AttributeError) as error:
+        raise RuntimeError(
+            f'Could not load {symbol} from {library}: {error}. '
+            f'Rebuild with `pixi run build-kernels`.'
+        ) from error
+    kernel.argtypes = argtypes
+    kernel.restype = restype
+    return kernel

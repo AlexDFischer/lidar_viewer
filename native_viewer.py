@@ -171,6 +171,33 @@ void main() {
     gl_FragColor = vec4(shade * gl_Color.rgb, 1.0);
 }
 '''
+DEM_VERTEX_SHADER = b'''#version 120
+attribute vec3 xyz;
+attribute vec4 color;
+uniform mat4 camera;
+varying vec3 position;
+varying vec3 faceColor;
+void main() {
+    position = xyz;
+    faceColor = color.rgb;
+    gl_Position = camera * vec4(xyz, 1.0);
+}
+'''
+DEM_FRAGMENT_SHADER = b'''#version 120
+varying vec3 position;
+varying vec3 faceColor;
+uniform vec3 groundLimit;
+void main() {
+    vec3 normal = normalize(cross(dFdx(position), dFdy(position)));
+    vec2 offset = position.xy - groundLimit.xy;
+    if (groundLimit.z > 0.0 && dot(offset, offset) > groundLimit.z)
+        discard;
+    if (normal.z < 0.0)
+        normal = -normal;
+    float shade = 0.32 + 0.68 * max(0.0, dot(normal, normalize(vec3(-0.45, 0.55, 0.75))));
+    gl_FragColor = vec4(shade * faceColor, 1.0);
+}
+'''
 
 
 def face_color_indices(faces, point_classes, rarity_rank):
@@ -244,6 +271,10 @@ class Renderer:
         self.buffer = C.c_uint()
         self.mesh_buffer = C.c_uint()
         self.mesh_program = 0
+        self.dem_buffer = C.c_uint()
+        self.dem_program = 0
+        self.dem_blocks = None
+        self.dem_count = 0
         self.satellite_textures = [C.c_uint(), C.c_uint(), C.c_uint()]
         self.satellite_layers = [None, None, None]
         self.filter_classes = False
@@ -341,15 +372,24 @@ class Renderer:
         self.count = count
         self.blocks = blocks
         self.clear_mesh()
+        self.clear_dem()
 
     def clear_mesh(self):
         if self.mesh_buffer.value:
             self.DeleteBuffers(1, C.byref(self.mesh_buffer))
             self.mesh_buffer.value = 0
 
+    def clear_dem(self):
+        if self.dem_buffer.value:
+            self.DeleteBuffers(1, C.byref(self.dem_buffer))
+            self.dem_buffer.value = 0
+        self.dem_blocks = None
+        self.dem_count = 0
+
     def clear_tile(self):
         self.set_satellite(None)
         self.clear_mesh()
+        self.clear_dem()
         if self.buffer.value:
             self.DeleteBuffers(1, C.byref(self.buffer))
             self.buffer.value = 0
@@ -399,6 +439,36 @@ class Renderer:
         self.mesh_buffer = buffer
         self.mesh_blocks = blocks
 
+    def upload_dem(self, vertices, triangle_count, blocks):
+        if not self.dem_program:
+            self.dem_program = self.compile_program(
+                DEM_VERTEX_SHADER, DEM_FRAGMENT_SHADER,
+                locations=((b'xyz', self.attributes[0][0]), (b'color', self.attributes[1][0])),
+            )
+            self.dem_camera = self.GetUniformLocation(self.dem_program, b'camera')
+            self.dem_ground_limit = self.GetUniformLocation(self.dem_program, b'groundLimit')
+        vertices = np.ascontiguousarray(vertices)
+        buffer = C.c_uint()
+        self.GenBuffers(1, C.byref(buffer))
+        try:
+            self.BindBuffer(0x8892, buffer)
+            self.BufferData(0x8892, vertices.nbytes, None, 0x88e4)
+            self.check_error('DEM vertex buffer allocation')
+            chunk_bytes = 32 * 1024**2
+            for offset in range(0, vertices.nbytes, chunk_bytes):
+                self.BufferSubData(0x8892, offset, min(chunk_bytes, vertices.nbytes - offset),
+                                   vertices.ctypes.data + offset)
+            self.Finish()
+            self.check_error('DEM vertex upload')
+        except Exception:
+            self.DeleteBuffers(1, C.byref(buffer))
+            self.BindBuffer(0x8892, self.buffer)
+            raise
+        self.clear_dem()
+        self.dem_buffer = buffer
+        self.dem_blocks = blocks
+        self.dem_count = triangle_count
+
     def set_satellite(self, image):
         if image is None:
             layers = ()
@@ -437,6 +507,8 @@ class Renderer:
         self.clear_tile()
         if self.mesh_program:
             self.DeleteProgram(self.mesh_program)
+        if self.dem_program:
+            self.DeleteProgram(self.dem_program)
         self.DeleteTextures(1, C.byref(self.palette))
         self.DeleteProgram(self.program)
 
@@ -459,20 +531,35 @@ class Renderer:
         self.Clear(0x4000 | 0x0100)
 
     def draw(self, width, height, camera, mode=0, point_size=DEFAULT_POINT_SIZE, selected=None, pixel_ratio=1,
-             *, faces=False, clear=True, limit=None):
+             *, faces=False, dem=False, clear=True, limit=None):
         if clear:
             self.clear_frame(width, height)
         if self.count and camera is not None:
             ground = (0., 0., 0.) if limit is None else (*limit[0], limit[1]**2)
+            self.Enable(0x0b71)
+            if dem and self.dem_buffer.value:
+                self.BindBuffer(0x8892, self.dem_buffer)
+                self.EnableVertexAttribArray(self.attributes[0][0])
+                self.VertexAttribPointer(self.attributes[0][0], 3, 0x1406, 0, 16, C.c_void_p(0))
+                self.EnableVertexAttribArray(self.attributes[1][0])
+                self.VertexAttribPointer(self.attributes[1][0], 4, 0x1401, 1, 16, C.c_void_p(12))
+                self.UseProgram(self.dem_program)
+                self.UniformMatrix4fv(self.dem_camera, 1, 0, camera.ctypes.data)
+                self.Uniform3f(self.dem_ground_limit, *ground)
+                ranges = self.dem_blocks.visible_ranges(camera, limit)
+                for first, count in ranges:
+                    self.DrawArrays(0x0004, 3 * first, 3 * count)
+                if selected is None:
+                    return sum(count for _, count in ranges)
+                faces = True  # Skip drawing points; draw only the selected point marker below.
             self.BindBuffer(0x8892, self.buffer)
             for location, size, kind, offset in self.attributes:
                 self.EnableVertexAttribArray(location)
                 self.VertexAttribPointer(location, size, kind, 0, VERTEX.itemsize, C.c_void_p(offset))
-            self.Enable(0x0b71)
             self.ActiveTexture(0x84c1)
             self.BindTexture(0x0de1, self.palette)
             self.ActiveTexture(0x84c0)
-            if faces:
+            if faces and not dem:
                 self.UseProgram(self.mesh_program)
                 self.UniformMatrix4fv(self.mesh_camera, 1, 0, camera.ctypes.data)
                 self.Uniform3f(self.mesh_ground_limit, *ground)

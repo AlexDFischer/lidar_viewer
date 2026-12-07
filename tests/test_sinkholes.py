@@ -1,0 +1,156 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+from full_resolution import VERTEX
+from lidar_classes import PALETTE
+from sinkhole_colormaps import colormap_rgb, depth_to_rgb
+from sinkholes import (
+    build_dem, build_dem_mesh, cached_dem, extract_sinkholes, fill_depressions,
+    load_dem_data,
+)
+from viewer_config import SINKHOLE_COLORMAPS, SINKHOLE_DEFAULTS
+
+
+class SinkholeTests(unittest.TestCase):
+    def test_colormaps_and_log_depth_scaling(self):
+        for name in SINKHOLE_COLORMAPS:
+            table = colormap_rgb(name)
+            self.assertEqual(table.shape, (256, 3))
+            self.assertEqual(table.dtype, np.uint8)
+        rgb = depth_to_rgb([0.1, 0.3, np.sqrt(0.3 * 6.0), 6.0, 20.0], 0.3, 6.0, 'rainbow_4_reverse')
+        table = colormap_rgb('rainbow_4_reverse')
+        np.testing.assert_array_equal(rgb[0], table[0])
+        np.testing.assert_array_equal(rgb[1], table[0])
+        np.testing.assert_array_equal(rgb[3], table[255])
+        np.testing.assert_array_equal(rgb[4], table[255])
+        # Midpoint in log space sqrt(0.3 * 6.0) maps to index 128.
+        np.testing.assert_array_equal(rgb[2], table[128])
+
+    def test_fill_depressions_and_nodata_handling(self):
+        dem = np.full((9, 9), 10.0, dtype=np.float32)
+        # Exterior NoData corner (rotated tile margin) must drain cleanly.
+        dem[0, 0] = np.nan
+        dem[0, 1] = np.nan
+        dem[1, 0] = np.nan
+        # Deep sinkhole (center at (4, 4)) containing an interior NoData cell at (4, 5).
+        dem[3:6, 3:6] = 8.0
+        dem[4, 4] = 5.0
+        dem[4, 5] = np.nan
+        # Shallow depression at (7, 7) with depth 0.2.
+        dem[7, 7] = 9.8
+
+        filled = fill_depressions(dem)
+        np.testing.assert_array_equal(np.isnan(filled), np.isnan(dem))
+        # Interior NoData must not drain the sinkhole: (4, 4) fills to 10.0 (depth 5.0).
+        self.assertAlmostEqual(float(filled[4, 4]), 10.0, places=5)
+        self.assertAlmostEqual(float(filled[3, 3]), 10.0, places=5)
+        self.assertAlmostEqual(float(filled[7, 7]), 10.0, places=5)
+
+        depth, count = extract_sinkholes(dem, resolution=1.0, min_depth=0.3, min_area=0.0)
+        self.assertEqual(count, 1)
+        self.assertAlmostEqual(float(depth[4, 4]), 5.0, places=5)
+        self.assertAlmostEqual(float(depth[3, 3]), 2.0, places=5)
+        # Shallow depression (0.2 < 0.3) is filtered out.
+        self.assertEqual(float(depth[7, 7]), 0.0)
+        self.assertEqual(float(depth[4, 5]), 0.0)
+
+    def test_dem_mesh_no_bridging_across_blank_cells_and_coloring(self):
+        dem_z = np.array([
+            [10.0, 10.0, 10.0, 10.0],
+            [10.0,  6.0, np.nan, 10.0],
+            [10.0, 10.0, 10.0, 10.0],
+        ], dtype=np.float32)
+        dem_cls = np.array([
+            [2, 2, 2, 9],
+            [2, 2, 0, 9],
+            [2, 2, 9, 9],
+        ], dtype=np.uint8)
+        dem_depth = np.zeros_like(dem_z)
+        dem_depth[1, 1] = 4.0
+
+        verts, tri_count, blocks = build_dem_mesh(
+            dem_z, dem_cls, dem_depth, 0.0, 0.0, 1.0, PALETTE, SINKHOLE_DEFAULTS,
+        )
+        # 6 quads total: 2 full quads (4 tris) + 4 quads each missing cell (1, 2) (4 tris) = 8 tris.
+        self.assertEqual(tri_count, 8)
+        self.assertEqual(len(verts), 24)
+        self.assertEqual(int(blocks.ends[-1]), 8)
+
+        # No vertex should have NaN coordinates (never bridged across blank cell).
+        self.assertFalse(np.any(np.isnan(verts['xyz'])))
+
+        # Every triangle touching (1, 1) (at x=1.5, y=1.5) gets the 4.0m sinkhole depth color.
+        expected_sink_rgb = depth_to_rgb([4.0], 0.3, 6.0, 'rainbow_4_reverse')[0]
+        palette_rgb = np.frombuffer(PALETTE, dtype=np.uint8).reshape(256, 4)[:, :3]
+        tris = verts.reshape(tri_count, 3)
+        sink_tris = 0
+        non_sink_tris = 0
+        for tri in tris:
+            # All 3 vertices of a flat-colored face must share the same RGB.
+            np.testing.assert_array_equal(tri['rgba'][0], tri['rgba'][1])
+            np.testing.assert_array_equal(tri['rgba'][0], tri['rgba'][2])
+            touches_pit = any(abs(v[0] - 1.5) < 1e-4 and abs(v[1] - 1.5) < 1e-4 for v in tri['xyz'])
+            if touches_pit:
+                sink_tris += 1
+                np.testing.assert_array_equal(tri['rgba'][0, :3], expected_sink_rgb)
+            else:
+                non_sink_tris += 1
+                self.assertIn(tuple(tri['rgba'][0, :3]), (tuple(palette_rgb[2]), tuple(palette_rgb[9])))
+        self.assertGreater(sink_tris, 0)
+        self.assertGreater(non_sink_tris, 0)
+
+    def test_build_dem_worker_and_cache(self):
+        with tempfile.TemporaryDirectory() as folder:
+            vertices_path = Path(folder) / 'tile.bin'
+            # 7x7 grid at 1m spacing with a 2m-deep sinkhole in the middle, plus a high-veg canopy point.
+            xs, ys = np.meshgrid(np.arange(7, dtype=np.float32) + 0.5, np.arange(7, dtype=np.float32) + 0.5)
+            zs = np.full_like(xs, 10.0)
+            zs[3, 3] = 8.0
+            cls = np.full(xs.size, 2, dtype=np.uint8)
+
+            pts = np.zeros(xs.size + 1, dtype=VERTEX)
+            pts['xyz'][:xs.size, 0] = xs.ravel()
+            pts['xyz'][:xs.size, 1] = ys.ravel()
+            pts['xyz'][:xs.size, 2] = zs.ravel()
+            pts['classification'][:xs.size] = cls
+            # High-veg point (class 5) lower than ground at (1, 1) — must be ignored by default classifications.
+            pts['xyz'][-1] = (1.5, 1.5, 1.0)
+            pts['classification'][-1] = 5
+            pts.tofile(vertices_path)
+
+            info = {
+                'count': len(pts),
+                'origin': [0.0, 0.0, 0.0],
+                'bounds': [0.0, 0.0, 1.0, 7.0, 7.0, 10.0],
+            }
+            path, sinkholes, triangles = build_dem(vertices_path, info, SINKHOLE_DEFAULTS)
+            self.assertTrue(path.is_file())
+            self.assertEqual(sinkholes, 1)
+            self.assertEqual(triangles, 6 * 6 * 2)
+            self.assertEqual(cached_dem(path), (1, 72))
+
+            data = load_dem_data(path)
+            self.assertAlmostEqual(float(data['dem_z'][1, 1]), 10.0, places=5)
+            self.assertAlmostEqual(float(data['dem_depth'][3, 3]), 2.0, places=5)
+
+            # Verify CLI subprocess protocol returns cached result cleanly.
+            viewer_dir = Path(__file__).resolve().parents[1]
+            result = subprocess.run(
+                [sys.executable, '-m', 'sinkholes', str(vertices_path),
+                 json.dumps(info), json.dumps(SINKHOLE_DEFAULTS)],
+                cwd=viewer_dir, capture_output=True, text=True, check=True,
+            )
+            payload = json.loads(result.stdout.strip().splitlines()[-1])
+            self.assertEqual(payload['sinkholes'], 1)
+            self.assertEqual(payload['triangles'], 72)
+            self.assertEqual(Path(payload['dem']), path)
+
+
+if __name__ == '__main__':
+    unittest.main()

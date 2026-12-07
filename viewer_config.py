@@ -6,10 +6,23 @@ import sys
 
 SIDEBAR_SECTIONS = (
     'classifications', 'tile_overview', 'coordinates', 'jump_to_point', 'selected_point', 'triangulation',
-    'navigation',
+    'sinkhole_extraction', 'navigation',
 )
 
 MESH_DEFAULTS = {'max_edge_length': 2., 'edge_spacing_ratio': 1.8, 'spacing_neighbors': 6}
+SINKHOLE_COLORMAPS = (
+    'rainbow_4_reverse', 'gist_rainbow', 'viridis_reverse',
+    'plasma_reverse', 'spring_reverse', 'winter_reverse', 'cool',
+)
+SINKHOLE_DEFAULTS = {
+    'resolution': 1.0,
+    'classifications': [1, 2, 7, 9, 21],
+    'min_sinkhole_depth': 0.3,
+    'min_sinkhole_area': 0.0,
+    'min_depth_for_colormap': 0.3,
+    'max_depth_for_colormap': 6.0,
+    'colormap': 'rainbow_4_reverse',
+}
 
 
 def read_settings(path):
@@ -86,4 +99,34 @@ def mesh_settings(content, source):
     count = result['spacing_neighbors']
     if type(count) is not int or count < 1:
         raise ValueError(f'{source}: triangulation.spacing_neighbors must be a positive integer.')
+    return result
+
+
+def sinkhole_settings(content, source):
+    values = content.get('sinkhole_extraction', {})
+    if not isinstance(values, dict) or values.keys() - SINKHOLE_DEFAULTS.keys():
+        raise ValueError(f'{source}: sinkhole_extraction must contain only {", ".join(SINKHOLE_DEFAULTS)}.')
+    result = {**SINKHOLE_DEFAULTS, **values}
+    for key in ('resolution', 'min_depth_for_colormap', 'max_depth_for_colormap'):
+        value = result[key]
+        if type(value) not in (int, float) or not 0 < value <= sys.float_info.max:
+            raise ValueError(f'{source}: sinkhole_extraction.{key} must be a finite positive number.')
+        result[key] = float(value)
+    if result['min_depth_for_colormap'] >= result['max_depth_for_colormap']:
+        raise ValueError(
+            f'{source}: sinkhole_extraction.min_depth_for_colormap must be less than max_depth_for_colormap.')
+    for key in ('min_sinkhole_depth', 'min_sinkhole_area'):
+        value = result[key]
+        if type(value) not in (int, float) or not 0 <= value <= sys.float_info.max:
+            raise ValueError(f'{source}: sinkhole_extraction.{key} must be a finite non-negative number.')
+        result[key] = float(value)
+    classes = result['classifications']
+    if (not isinstance(classes, list) or not classes
+            or any(type(code) is not int or not 0 <= code <= 255 for code in classes)):
+        raise ValueError(f'{source}: sinkhole_extraction.classifications must be a non-empty list of LAS codes 0..255.')
+    result['classifications'] = sorted(set(classes))
+    colormap = result['colormap']
+    if colormap not in SINKHOLE_COLORMAPS:
+        raise ValueError(
+            f'{source}: sinkhole_extraction.colormap must be one of {", ".join(SINKHOLE_COLORMAPS)}.')
     return result

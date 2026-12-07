@@ -3,7 +3,7 @@ import unittest
 
 from viewer_config import (
     SIDEBAR_SECTIONS, center_pick_backend, default_folder, folder_cache, mesh_settings,
-    satellite_cache_tile_distances, sidebar_sections,
+    satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
 )
 
 
@@ -24,7 +24,7 @@ class ViewerConfigTests(unittest.TestCase):
         self.assertEqual(sidebar_sections({'sidebar_sections': entries}, config), (
             ('navigation', False), ('coordinates', True), ('classifications', True),
             ('tile_overview', True), ('jump_to_point', True), ('selected_point', True),
-            ('triangulation', True),
+            ('triangulation', True), ('sinkhole_extraction', True),
         ))
 
     def test_invalid_sidebar_configuration(self):
@@ -58,3 +58,22 @@ class ViewerConfigTests(unittest.TestCase):
         for value in (-1, True, '10', float('inf'), float('nan')):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'satellite_cache_tile_distances'):
                 satellite_cache_tile_distances({'satellite_cache_tile_distances': value}, path)
+
+    def test_sinkhole_extraction_settings(self):
+        settings = sinkhole_settings({'sinkhole_extraction': {'resolution': 0.5, 'classifications': [2, 1, 2]}},
+                                     'settings.yaml')
+        self.assertEqual(settings['resolution'], 0.5)
+        self.assertEqual(settings['classifications'], [1, 2])
+        self.assertEqual(settings['colormap'], 'rainbow_4_reverse')
+        for value in (
+            {'resolution': 0},
+            {'classifications': []},
+            {'classifications': [256]},
+            {'min_sinkhole_depth': -0.1},
+            {'min_sinkhole_area': -1},
+            {'min_depth_for_colormap': 6.0, 'max_depth_for_colormap': 6.0},
+            {'colormap': 'not_a_colormap'},
+            {'unknown': 1},
+        ):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'sinkhole_extraction'):
+                sinkhole_settings({'sinkhole_extraction': value}, 'settings.yaml')
