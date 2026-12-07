@@ -315,11 +315,12 @@ class SinkholeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'boom'):
                 run_hillshade_script(failing, fake_tif, python_executable=sys.executable)
 
-        # Verify the example QGIS scripts compile cleanly and define the expected SCREAMING_SNAKE_CASE constants.
+        # Verify the QGIS CLI scripts compile cleanly and accept CLI flags.
         examples_dir = Path(__file__).resolve().parents[1] / 'examples'
         for name, tokens in (
-            ('add_hillshade_to_qgis.py', ('QGIS_PROJECT_FILE', 'HILLSHADES_GROUP')),
-            ('add_sinkholes_to_qgis.py', ('QGIS_PROJECT_FILE', 'SINKHOLES_GROUP', 'SINKHOLES_STYLE_FILE')),
+            ('add_to_qgis.py', ('--project', '--hillshades', '--sinkholes', '--sinkholes-style', '--qgis-python-path')),
+            ('add_hillshade_to_qgis.py', ('--project', '--group', '--qgis-python-path')),
+            ('add_sinkholes_to_qgis.py', ('--project', '--group', '--style', '--qgis-python-path')),
         ):
             example = examples_dir / name
             source = example.read_text(encoding='utf-8')

@@ -36,10 +36,19 @@ def _source_label(source):
 
 
 PROJECT_EXAMPLE_FILES = (
+    'add_to_qgis.py',
     'add_hillshade_to_qgis.py',
     'add_sinkholes_to_qgis.py',
     'sinkholes_layer_style.qml',
 )
+
+QGIS_DEFAULTS = {
+    'project_file': None,
+    'hillshades_group': 'hillshades',
+    'sinkholes_group': 'sinkholes',
+    'sinkholes_style_file': None,
+    'python_path': None,
+}
 
 
 def folder_settings_template(global_settings_path):
@@ -47,16 +56,20 @@ def folder_settings_template(global_settings_path):
         '# Project-specific Terrain settings for this folder.\n'
         '# Any setting you add here overrides the global defaults in:\n'
         f'#   {Path(global_settings_path).resolve()}\n'
-        '# Leave this file empty to use the global settings, or add only the\n'
-        '# settings you want to change for this project folder.\n'
+        '# Leave this file empty to use the global settings, or uncomment and edit\n'
+        '# only the settings you want to change for this project folder.\n'
         '#\n'
-        '# To automatically add exported hillshades or sinkhole points to a QGIS\n'
-        '# project, edit the constants at the top of the copied scripts in this\n'
-        '# folder and uncomment the settings you want below:\n'
+        '# dem_folder: null\n'
         '# hillshade_folder: hillshades/\n'
         '# hillshade_script: add_hillshade_to_qgis.py\n'
         '# sinkholes_folder: sinkholes/\n'
         '# sinkholes_script: add_sinkholes_to_qgis.py\n'
+        '# qgis:\n'
+        '#   project_file: null\n'
+        '#   hillshades_group: "hillshades"\n'
+        '#   sinkholes_group: "sinkholes"\n'
+        '#   sinkholes_style_file: sinkholes_layer_style.qml\n'
+        '#   python_path: null\n'
     )
 
 
@@ -161,6 +174,45 @@ def sinkholes_folder(content, path):
 
 def sinkholes_script(content, path):
     return _optional_folder(content, path, 'sinkholes_script')
+
+
+def qgis_settings(content, path):
+    label = _source_label(path)
+    values = content.get('qgis', {})
+    if values is None:
+        values = {}
+    if not isinstance(values, dict) or values.keys() - QGIS_DEFAULTS.keys():
+        raise ValueError(f'{label}: qgis must contain only {", ".join(QGIS_DEFAULTS)}.')
+    result = {**QGIS_DEFAULTS, **values}
+    base_dir = Path(path).resolve().parent
+
+    project = result['project_file']
+    if project is not None:
+        if not isinstance(project, str) or not project.strip():
+            raise ValueError(f'{label}: qgis.project_file must be a file path or null.')
+        result['project_file'] = str((base_dir / Path(project).expanduser()).resolve())
+
+    for key in ('hillshades_group', 'sinkholes_group'):
+        group = result[key]
+        if group is not None and not isinstance(group, str):
+            raise ValueError(f'{label}: qgis.{key} must be a string or null.')
+
+    style = result['sinkholes_style_file']
+    if style is not None:
+        if not isinstance(style, str):
+            raise ValueError(f'{label}: qgis.sinkholes_style_file must be a file path, empty string, or null.')
+        if style.strip():
+            result['sinkholes_style_file'] = str((base_dir / Path(style).expanduser()).resolve())
+        else:
+            result['sinkholes_style_file'] = ''
+
+    py_path = result['python_path']
+    if py_path is not None:
+        if not isinstance(py_path, str) or not py_path.strip():
+            raise ValueError(f'{label}: qgis.python_path must be a directory path or null.')
+        result['python_path'] = str(Path(py_path).expanduser())
+
+    return result
 
 
 def folder_cache(folder):

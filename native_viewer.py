@@ -193,6 +193,16 @@ varying float vDepth;
 uniform vec3 groundLimit;
 uniform vec3 depthLogParams;
 uniform sampler2D depthPalette;
+uniform int satelliteCount;
+uniform sampler2D satelliteImage0;
+uniform vec3 satelliteU0;
+uniform vec3 satelliteV0;
+uniform sampler2D satelliteImage1;
+uniform vec3 satelliteU1;
+uniform vec3 satelliteV1;
+uniform sampler2D satelliteImage2;
+uniform vec3 satelliteU2;
+uniform vec3 satelliteV2;
 void main() {
     vec3 normal = normalize(cross(dFdx(position), dFdy(position)));
     vec2 offset = position.xy - groundLimit.xy;
@@ -201,6 +211,28 @@ void main() {
     if (normal.z < 0.0)
         normal = -normal;
     float shade = 0.32 + 0.68 * max(0.0, dot(normal, normalize(vec3(-0.45, 0.55, 0.75))));
+    if (satelliteCount > 0) {
+        vec3 xy = vec3(position.xy, 1.0);
+        vec2 uv0 = vec2(dot(xy, satelliteU0), dot(xy, satelliteV0));
+        if (all(greaterThanEqual(uv0, vec2(0.0))) && all(lessThanEqual(uv0, vec2(1.0)))) {
+            gl_FragColor = vec4(mix(0.7, 1.0, shade) * texture2D(satelliteImage0, uv0).rgb, 1.0);
+            return;
+        }
+        if (satelliteCount > 1) {
+            vec2 uv1 = vec2(dot(xy, satelliteU1), dot(xy, satelliteV1));
+            if (all(greaterThanEqual(uv1, vec2(0.0))) && all(lessThanEqual(uv1, vec2(1.0)))) {
+                gl_FragColor = vec4(mix(0.7, 1.0, shade) * texture2D(satelliteImage1, uv1).rgb, 1.0);
+                return;
+            }
+        }
+        if (satelliteCount > 2) {
+            vec2 uv2 = vec2(dot(xy, satelliteU2), dot(xy, satelliteV2));
+            if (all(greaterThanEqual(uv2, vec2(0.0))) && all(lessThanEqual(uv2, vec2(1.0)))) {
+                gl_FragColor = vec4(mix(0.7, 1.0, shade) * texture2D(satelliteImage2, uv2).rgb, 1.0);
+                return;
+            }
+        }
+    }
     vec3 baseColor = faceColor;
     if (vDepth > 0.0) {
         float t = clamp((log(max(vDepth, depthLogParams.x)) - depthLogParams.y) * depthLogParams.z, 0.0, 1.0);
@@ -463,8 +495,16 @@ class Renderer:
             self.dem_camera = self.GetUniformLocation(self.dem_program, b'camera')
             self.dem_ground_limit = self.GetUniformLocation(self.dem_program, b'groundLimit')
             self.dem_depth_uniform = self.GetUniformLocation(self.dem_program, b'depthLogParams')
+            self.dem_satellite_uniforms = {
+                key: self.GetUniformLocation(self.dem_program, key.encode())
+                for key in ('satelliteCount', 'satelliteImage0', 'satelliteU0', 'satelliteV0',
+                            'satelliteImage1', 'satelliteU1', 'satelliteV1',
+                            'satelliteImage2', 'satelliteU2', 'satelliteV2')
+            }
             self.UseProgram(self.dem_program)
             self.Uniform1i(self.GetUniformLocation(self.dem_program, b'depthPalette'), 4)
+            for slot, unit in enumerate((0, 2, 3)):
+                self.Uniform1i(self.dem_satellite_uniforms[f'satelliteImage{slot}'], unit)
         rgba = np.empty((256, 4), dtype=np.uint8)
         rgba[:, :3] = np.asarray(colormap_rgb, dtype=np.uint8).reshape(256, 3)
         rgba[:, 3] = 255
@@ -592,6 +632,17 @@ class Renderer:
                 self.UniformMatrix4fv(self.dem_camera, 1, 0, camera.ctypes.data)
                 self.Uniform3f(self.dem_ground_limit, *ground)
                 self.Uniform3f(self.dem_depth_uniform, *self.dem_depth_params)
+                sat_count = sum(1 for layer in self.satellite_layers if layer is not None)
+                self.Uniform1i(self.dem_satellite_uniforms['satelliteCount'], sat_count)
+                for slot, unit in enumerate((0, 2, 3)):
+                    layer = self.satellite_layers[slot]
+                    if layer is None:
+                        break
+                    self.ActiveTexture(0x84c0 + unit)
+                    self.BindTexture(0x0de1, self.satellite_textures[slot])
+                    self.Uniform3f(self.dem_satellite_uniforms[f'satelliteU{slot}'], *layer.uv[0])
+                    self.Uniform3f(self.dem_satellite_uniforms[f'satelliteV{slot}'], *layer.uv[1])
+                self.ActiveTexture(0x84c0)
                 ranges = self.dem_blocks.visible_ranges(camera, limit)
                 for first, count in ranges:
                     self.DrawArrays(0x0004, 3 * first, 3 * count)

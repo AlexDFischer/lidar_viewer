@@ -13,13 +13,10 @@ dem_folder: null
 # the settings.yaml file's directory. Set to null to disable hillshade export.
 hillshade_folder: hillshades/
 
-# Optional path to a Python script run automatically after Build hillshade
-# exports a GeoTIFF (for example, to add it to a QGIS project). Terrain invokes
-# the script with the new .tif file path as its argument using QGIS's Python
-# environment. Copy examples/add_hillshade_to_qgis.py, edit the ALL_CAPS
-# constants at the top (QGIS_PROJECT_FILE, HILLSHADES_GROUP, etc.), and point
-# hillshade_script to your copy. Relative paths resolve from the settings.yaml
-# file's directory. Set to null to disable.
+# Optional path to a custom Python script run after Build hillshade exports a
+# GeoTIFF. Leave null to use Terrain's built-in QGIS integration when
+# qgis.project_file is configured below. Relative paths resolve from the
+# settings.yaml file's directory.
 hillshade_script: null
 
 # Optional directory where Terrain exports extracted sinkhole points as GeoJSON
@@ -27,13 +24,25 @@ hillshade_script: null
 # paths resolve from the settings.yaml file's directory. Set to null to disable.
 sinkholes_folder: null
 
-# Optional path to a Python script run automatically after sinkhole points are
-# exported to GeoJSON (for example, to add them to a QGIS project with styling).
-# Copy examples/add_sinkholes_to_qgis.py, edit the SCREAMING_SNAKE_CASE
-# constants at the top (QGIS_PROJECT_FILE, SINKHOLES_GROUP, SINKHOLES_STYLE_FILE),
-# and point sinkholes_script to your copy. Relative paths resolve from the
-# settings.yaml file's directory. Set to null to disable.
+# Optional path to a custom Python script run after sinkhole points are
+# exported to GeoJSON. Leave null to use Terrain's built-in QGIS integration
+# when qgis.project_file is configured below.
 sinkholes_script: null
+
+# Optional QGIS integration. When project_file is set, Terrain automatically
+# adds newly exported hillshades and/or sinkhole GeoJSON layers to that QGIS
+# project (.qgz / .qgs). Relative paths resolve from the settings.yaml file's
+# directory. Set project_file to null to disable.
+qgis:
+  project_file: null
+  hillshades_group: "hillshades"
+  sinkholes_group: "sinkholes"
+  # Leave null to use Terrain's bundled examples/sinkholes_layer_style.qml,
+  # set to "" to disable styling, or provide a path to your own .qml file.
+  sinkholes_style_file: null
+  # Optional override for the QGIS Python API directory (e.g. /usr/share/qgis/python).
+  # Leave null to auto-detect.
+  python_path: null
 
 # Listed top to bottom. Set expanded to false to start a section collapsed.
 # Restart Terrain to apply changes. Omitted sections follow in their default order.

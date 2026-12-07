@@ -8,7 +8,7 @@ from unittest.mock import patch
 from viewer_config import (
     SIDEBAR_SECTIONS, center_pick_backend, default_folder, dem_folder, ensure_folder_settings,
     folder_cache, hillshade_folder, hillshade_script, load_folder_settings, merge_settings,
-    mesh_settings, read_settings, satellite_cache_tile_distances, sidebar_sections,
+    mesh_settings, qgis_settings, read_settings, satellite_cache_tile_distances, sidebar_sections,
     sinkhole_settings, sinkholes_folder, sinkholes_script,
 )
 
@@ -39,6 +39,39 @@ class ViewerConfigTests(unittest.TestCase):
             for value in ('', '   ', 123, ['out']):
                 with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
                     reader({key: value}, settings)
+
+    def test_qgis_settings(self):
+        settings = Path('/project/folder/settings.yaml')
+        defaults = qgis_settings({}, settings)
+        self.assertIsNone(defaults['project_file'])
+        self.assertEqual(defaults['hillshades_group'], 'hillshades')
+        self.assertEqual(defaults['sinkholes_group'], 'sinkholes')
+        self.assertIsNone(defaults['sinkholes_style_file'])
+        self.assertIsNone(defaults['python_path'])
+
+        configured = qgis_settings({'qgis': {
+            'project_file': 'map.qgz',
+            'hillshades_group': 'hs',
+            'sinkholes_group': 'sh',
+            'sinkholes_style_file': 'custom.qml',
+            'python_path': '/usr/share/qgis/python',
+        }}, settings)
+        self.assertEqual(configured['project_file'], str(Path('/project/folder/map.qgz')))
+        self.assertEqual(configured['hillshades_group'], 'hs')
+        self.assertEqual(configured['sinkholes_group'], 'sh')
+        self.assertEqual(configured['sinkholes_style_file'], str(Path('/project/folder/custom.qml')))
+        self.assertEqual(configured['python_path'], '/usr/share/qgis/python')
+        self.assertEqual(qgis_settings({'qgis': {'sinkholes_style_file': ''}}, settings)['sinkholes_style_file'], '')
+
+        for bad in (
+            {'unknown': 1},
+            {'project_file': ''},
+            {'hillshades_group': 123},
+            {'sinkholes_style_file': 123},
+            {'python_path': ''},
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'qgis'):
+                qgis_settings({'qgis': bad}, settings)
 
     def test_sidebar_order_and_expansion(self):
         config = Path('/viewer/settings.yaml')
@@ -113,7 +146,11 @@ class ViewerConfigTests(unittest.TestCase):
             global_path.write_text('point_size_px: 3\n', encoding='utf-8')
             examples = global_path.parent / 'examples'
             examples.mkdir()
-            for name in ('add_hillshade_to_qgis.py', 'add_sinkholes_to_qgis.py', 'sinkholes_layer_style.qml'):
+            example_names = (
+                'add_to_qgis.py', 'add_hillshade_to_qgis.py',
+                'add_sinkholes_to_qgis.py', 'sinkholes_layer_style.qml',
+            )
+            for name in example_names:
                 (examples / name).write_text(f'# template {name}\n', encoding='utf-8')
             project = root / 'project'
             project.mkdir()
@@ -123,10 +160,19 @@ class ViewerConfigTests(unittest.TestCase):
             text = created.read_text(encoding='utf-8')
             self.assertIn(str(global_path.resolve()), text)
             self.assertIn('project folder', text.lower())
+            self.assertIn('# dem_folder: null', text)
+            self.assertIn('# hillshade_folder: hillshades/', text)
             self.assertIn('# hillshade_script: add_hillshade_to_qgis.py', text)
+            self.assertIn('# sinkholes_folder: sinkholes/', text)
             self.assertIn('# sinkholes_script: add_sinkholes_to_qgis.py', text)
+            self.assertIn('# qgis:', text)
+            self.assertIn('#   project_file: null', text)
+            self.assertIn('#   hillshades_group: "hillshades"', text)
+            self.assertIn('#   sinkholes_group: "sinkholes"', text)
+            self.assertIn('#   sinkholes_style_file: sinkholes_layer_style.qml', text)
+            self.assertIn('#   python_path: null', text)
             self.assertEqual(read_settings(created, allow_empty=True), {})
-            for name in ('add_hillshade_to_qgis.py', 'add_sinkholes_to_qgis.py', 'sinkholes_layer_style.qml'):
+            for name in example_names:
                 self.assertEqual((project / name).read_text(encoding='utf-8'), f'# template {name}\n')
 
             custom = 'point_size_px: 7\n'

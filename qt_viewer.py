@@ -69,9 +69,9 @@ from tile_scene import ScenePicker, TileBounds, tile_contains_xy, tile_extents, 
 from triangulation import available_cores, cached_mesh, mesh_path
 from viewer_config import (
     center_pick_backend, default_folder, dem_folder, ensure_folder_settings, folder_cache,
-    hillshade_folder, hillshade_script, load_folder_settings, mesh_settings, read_settings,
-    satellite_cache_tile_distances, sidebar_sections, sinkhole_settings, sinkholes_folder,
-    sinkholes_script,
+    hillshade_folder, hillshade_script, load_folder_settings, mesh_settings, qgis_settings,
+    read_settings, satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
+    sinkholes_folder, sinkholes_script,
 )
 
 
@@ -147,6 +147,7 @@ class ViewerSettings:
         self.hillshade_script = hillshade_script(content, folder_base)
         self.sinkholes_folder = sinkholes_folder(content, folder_base)
         self.sinkholes_script = sinkholes_script(content, folder_base)
+        self.qgis_settings = qgis_settings(content, folder_base)
         self.point_size = content.get('point_size_px', DEFAULT_POINT_SIZE)
         if type(self.point_size) is not int or not 1 <= self.point_size <= self.MAX_POINT_SIZE:
             raise ValueError(f'{label}: point_size_px must be an integer from 1 to {self.MAX_POINT_SIZE}.')
@@ -1383,10 +1384,15 @@ class SatelliteOverlay:
                 return
             self.view.satellite_enabled = True
             self.prune_cache()
-            if not self.view.show_faces:
-                self.window.toggle_faces()
-            if not self.view.drawn_faces:
-                self.window.statusBar().showMessage('Build a triangulation to display satellite imagery.', 6000)
+            if not self.view.show_faces and not self.view.show_dem:
+                target = self.window.mesh_target()
+                tile = self.view.tiles.get(target, {}) if target is not None else {}
+                if tile.get('mesh') is None and tile.get('dem') is not None:
+                    self.window.toggle_dem()
+                else:
+                    self.window.toggle_faces()
+            if not self.view.drawn_faces and not self.view.drawn_dems:
+                self.window.statusBar().showMessage('Build a triangulation or DEM to display satellite imagery.', 6000)
             self.timer.start()
             self.poll()
         else:
@@ -1419,7 +1425,7 @@ class SatelliteOverlay:
             view.update()
         camera_xy = self.camera_xy()
         self.cache.prune(camera_xy)
-        paths = view.satellite_faces if view.show_faces else ()
+        paths = view.satellite_faces if (view.show_faces or view.show_dem) else ()
         now = time()
         changed = False
         for path in tuple(view.satellite_images):
@@ -2434,7 +2440,7 @@ class TerrainViewport(QOpenGLWidget):
             local_matrix = matrix if path == anchor else tile_matrix(matrix, tile['shift'])
             selected = self.selected_vertex if path == (self.selected_path or anchor) else None
             limit = (eye - self.tiles[path]['shift'][:2], self.tile_edge) if len(self.tiles) > 1 else None
-            image = self.satellite_images.get(path) if self.satellite_enabled and faces else None
+            image = self.satellite_images.get(path) if self.satellite_enabled and (faces or dem) else None
             try:
                 renderer.set_satellite(image)
             except RuntimeError as error:
@@ -2443,7 +2449,7 @@ class TerrainViewport(QOpenGLWidget):
             primitives = renderer.draw(width, height, local_matrix, self.mode, self.point_size_pixels(),
                                        selected, self.devicePixelRatioF(), faces=faces, dem=dem, clear=False,
                                        limit=limit)
-            if faces and primitives:
+            if (faces or dem) and primitives:
                 satellite_faces.append(path)
             drawn.add(path)
         self.satellite_faces = tuple(satellite_faces)
@@ -3545,11 +3551,13 @@ class TerrainWindow(QMainWindow):
     def update_mesh_progress(self, done, total):
         if (self.mesh_job is not None and self.mesh_job[0] is self.viewport.tiles and
                 self.mesh_job[1] in self.viewport.tiles):
-            status = (f'{done:,} / {total - 1:,} blocks' if done < total - 1
-                      else 'Connecting steep faces…')
-            self.sidebar.show_mesh_status(status)
-            self.sidebar.mesh_progress.setRange(0, total)
-            self.sidebar.mesh_progress.setValue(done)
+            if done < total - 1:
+                self.sidebar.show_mesh_status(f'{done:,} / {total - 1:,} blocks')
+                self.sidebar.mesh_progress.setRange(0, total - 1)
+                self.sidebar.mesh_progress.setValue(done)
+            else:
+                self.sidebar.show_mesh_status('Connecting steep faces…')
+                self.sidebar.mesh_progress.setRange(0, 0)
 
     def build_triangulation(self):
         view = self.viewport
@@ -3787,6 +3795,8 @@ class TerrainWindow(QMainWindow):
                 if view.keys.sinkholes_script is not None:
                     worker_args.extend(['--sinkholes-script', str(view.keys.sinkholes_script)])
                 needs_meta = True
+            if view.keys.qgis_settings.get('project_file'):
+                worker_args.extend(['--qgis', json.dumps(view.keys.qgis_settings)])
         if needs_meta:
             worker_args.extend(['--tile-name', Path(path).stem])
             if payload.get('srs'):
@@ -3814,8 +3824,13 @@ class TerrainWindow(QMainWindow):
             if payload.get('sinkholes_geojson'):
                 saved.append(Path(payload['sinkholes_geojson']).name)
             summary = ' and '.join(saved)
-            self.statusBar().showMessage(f'Saved {summary}', 6000)
-            self.show_toast(f'Saved {summary}')
+            if payload.get('qgis_project'):
+                proj_name = Path(payload['qgis_project']).name
+                self.statusBar().showMessage(f'Saved {summary} and updated {proj_name}', 6000)
+                self.show_toast(f'Saved {summary} → {proj_name}')
+            else:
+                self.statusBar().showMessage(f'Saved {summary}', 6000)
+                self.show_toast(f'Saved {summary}')
 
     def dem_failed(self, message):
         job, self.dem_job = self.dem_job, None
