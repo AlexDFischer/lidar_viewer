@@ -16,14 +16,14 @@ sidebar_sections:
 # Use Qt shortcut names such as "W", "Up", "Shift+T", or "Ctrl+O".
 # Restart Terrain after editing. Each action needs a distinct binding.
 keys:
-  forward: "W"
-  backward: "S"
-  horizontal_forward: "R"
-  horizontal_backward: "F"
+  forward: "T"
+  backward: "G"
+  horizontal_forward: "W"
+  horizontal_backward: "S"
   strafe_left: "A"
   strafe_right: "D"
-  rise: "T"
-  descend: "G"
+  rise: "R"
+  descend: "F"
   look_left: "Left"
   look_right: "Right"
   look_up: "Up"
