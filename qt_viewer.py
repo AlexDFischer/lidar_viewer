@@ -68,8 +68,8 @@ from sinkholes import build_dem_mesh, cached_dem, dem_path, load_dem_data
 from tile_scene import ScenePicker, TileBounds, tile_contains_xy, tile_extents, tile_matrix
 from triangulation import available_cores, cached_mesh, mesh_path
 from viewer_config import (
-    center_pick_backend, default_folder, folder_cache, mesh_settings, read_settings,
-    satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
+    center_pick_backend, default_folder, ensure_folder_settings, folder_cache, load_folder_settings,
+    mesh_settings, read_settings, satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
 )
 
 
@@ -100,12 +100,13 @@ class ViewerSettings:
         Qt.Key.Key_Meta: Qt.KeyboardModifier.MetaModifier,
     }
 
-    def __init__(self, path, content=None):
+    def __init__(self, path, content=None, *, source=None):
         if content is None:
             content = read_settings(path)
+        label = path.name if source is None else str(source)
         settings = content.get('keys')
         if not isinstance(settings, dict):
-            raise ValueError(f'{path.name} requires a keys mapping.')
+            raise ValueError(f'{label} requires a keys mapping.')
         missing = set(self.ACTIONS) - settings.keys()
         unknown = settings.keys() - set(self.ACTIONS) - self.DEFAULT_SHORTCUTS.keys()
         if missing or unknown:
@@ -114,42 +115,43 @@ class ViewerSettings:
                 details.append(f'missing {", ".join(sorted(missing))}')
             if unknown:
                 details.append(f'unknown {", ".join(sorted(map(str, unknown)))}')
-            raise ValueError(f'{path.name}: {"; ".join(details)}.')
+            raise ValueError(f'{label}: {"; ".join(details)}.')
         self.shortcuts, self.by_chord = {}, {}
         for action, text in {**self.DEFAULT_SHORTCUTS, **settings}.items():
             if not isinstance(text, str):
-                raise ValueError(f'{path.name}: quote the key for {action}.')
+                raise ValueError(f'{label}: quote the key for {action}.')
             shortcut = QKeySequence.fromString(text, QKeySequence.SequenceFormat.PortableText)
             if (shortcut.count() != 1 or shortcut[0].key() in self.MODIFIER_KEYS
                     or not shortcut.toString() or shortcut[0].key() == Qt.Key.Key_unknown):
-                raise ValueError(f'{path.name}: {action} needs one valid key or shortcut.')
+                raise ValueError(f'{label}: {action} needs one valid key or shortcut.')
             chord = shortcut[0].toCombined()
             if chord in self.by_chord:
-                raise ValueError(f'{path.name}: {action} and {self.by_chord[chord]} both use {text}.')
+                raise ValueError(f'{label}: {action} and {self.by_chord[chord]} both use {text}.')
             self.shortcuts[action] = shortcut
             self.by_chord[chord] = action
 
         try:
             self.palette = palette_with_overrides(content.get('class_colors', {}))
         except ValueError as error:
-            raise ValueError(f'{path.name}: {error}') from error
-        self.selection_radius = self.read_radius(content, path, 'selection_radius_px')
-        self.navigation_center_radius = self.read_radius(content, path, 'navigation_center_radius_px')
-        self.center_pick_backend = center_pick_backend(content, path)
+            raise ValueError(f'{label}: {error}') from error
+        self.selection_radius = self.read_radius(content, label, 'selection_radius_px')
+        self.navigation_center_radius = self.read_radius(content, label, 'navigation_center_radius_px')
+        self.center_pick_backend = center_pick_backend(content, label)
         self.default_folder = default_folder(content, path)
         self.point_size = content.get('point_size_px', DEFAULT_POINT_SIZE)
         if type(self.point_size) is not int or not 1 <= self.point_size <= self.MAX_POINT_SIZE:
-            raise ValueError(f'{path.name}: point_size_px must be an integer from 1 to {self.MAX_POINT_SIZE}.')
-        self.sidebar_sections = sidebar_sections(content, path)
-        self.mesh_settings = mesh_settings(content, path.name)
-        self.sinkhole_settings = sinkhole_settings(content, path.name)
-        self.satellite_cache_tile_distances = satellite_cache_tile_distances(content, path)
+            raise ValueError(f'{label}: point_size_px must be an integer from 1 to {self.MAX_POINT_SIZE}.')
+        self.sidebar_sections = sidebar_sections(content, label)
+        self.mesh_settings = mesh_settings(content, label)
+        self.sinkhole_settings = sinkhole_settings(content, label)
+        self.satellite_cache_tile_distances = satellite_cache_tile_distances(content, label)
 
     @staticmethod
-    def read_radius(content, path, key):
+    def read_radius(content, source, key):
+        label = source.name if isinstance(source, Path) else str(source)
         radius = content.get(key, 10)
         if type(radius) not in (int, float) or not 0 < radius <= sys.float_info.max:
-            raise ValueError(f'{path.name}: {key} must be a finite positive number.')
+            raise ValueError(f'{label}: {key} must be a finite positive number.')
         return float(radius)
 
     def label(self, *actions):
@@ -1727,6 +1729,7 @@ class Sidebar(QScrollArea):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         body = QWidget()
         layout = QVBoxLayout(body)
+        self.body_layout = layout
         self.setWidget(body)
 
         classes = SidebarSection('Classifications')
@@ -1775,9 +1778,9 @@ class Sidebar(QScrollArea):
 
         self.jump_section = SidebarSection('Jump to point')
         jump_layout = QVBoxLayout(self.jump_section.body)
-        jump_hint = QLabel(f'WGS 84 latitude, longitude  ·  {keys.label("jump_to_point")}')
-        jump_hint.setWordWrap(True)
-        jump_layout.addWidget(jump_hint)
+        self.jump_hint = QLabel(f'WGS 84 latitude, longitude  ·  {keys.label("jump_to_point")}')
+        self.jump_hint.setWordWrap(True)
+        jump_layout.addWidget(self.jump_hint)
         self.jump_input = QLineEdit()
         self.jump_input.setAccessibleName('Jump to WGS 84 coordinate')
         self.jump_input.setPlaceholderText('32.0822, -104.6850')
@@ -1849,7 +1852,8 @@ class Sidebar(QScrollArea):
         self.mesh_progress = QProgressBar()
         self.mesh_progress.hide()
         mesh_layout.addWidget(self.mesh_progress)
-        mesh_layout.addWidget(QLabel(f'{keys.label("toggle_faces")}  ·  Points / faces'))
+        self.faces_hint = QLabel(f'{keys.label("toggle_faces")}  ·  Points / faces')
+        mesh_layout.addWidget(self.faces_hint)
 
         sinkholes = SidebarSection('Sinkhole extraction')
         dem_layout = QVBoxLayout(sinkholes.body)
@@ -1868,7 +1872,8 @@ class Sidebar(QScrollArea):
         self.dem_progress = QProgressBar()
         self.dem_progress.hide()
         dem_layout.addWidget(self.dem_progress)
-        dem_layout.addWidget(QLabel(f'{keys.label("toggle_dem")}  ·  Points / DEM'))
+        self.dem_hint = QLabel(f'{keys.label("toggle_dem")}  ·  Points / DEM')
+        dem_layout.addWidget(self.dem_hint)
 
         navigation = SidebarSection('Navigation')
         control_layout = QFormLayout(navigation.body)
@@ -1876,29 +1881,32 @@ class Sidebar(QScrollArea):
         self.orbit_checkbox = QCheckBox('Orbit with arrows')
         self.orbit_checkbox.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.orbit_checkbox.setToolTip('Rotate around the center point')
-        control_layout.addRow(keys.label('toggle_orbit'), self.orbit_checkbox)
-        for key, action in [
-            (keys.label('forward', 'backward') + ' or wheel', 'Forward / back along view'),
-            (keys.label('horizontal_forward', 'horizontal_backward'), 'Horizontal forward / back'),
-            (keys.label('strafe_left', 'strafe_right'), 'Strafe left / right'),
-            (keys.label('rise', 'descend'), 'Move up / down'),
-            (keys.label('look_left', 'look_right'), 'Look left / right'),
-            (keys.label('look_up', 'look_down'), 'Look up / down'),
-            ('Left drag / right drag', 'Look around / pan'),
-            ('Left click', 'Inspect a point'),
-            (keys.label('copy_coordinate'), 'Copy selected coordinate'),
-            (keys.label('fit_view', 'top_view'), 'Fit / top view'),
-            (keys.label('cycle_colors', 'ground_only'), 'Color / ground only'),
-            (keys.label('cycle_point_size'), 'Cycle point diameter presets'),
-            (keys.label('open_file'), 'Open point cloud'),
-            (keys.label('open_folder'), 'Open folder'),
-            (keys.label('close'), 'Close'),
+        self.orbit_key_label = QLabel(keys.label('toggle_orbit'))
+        control_layout.addRow(self.orbit_key_label, self.orbit_checkbox)
+        self.nav_shortcut_labels = []
+        for formatter, action in [
+            (lambda k: k.label('forward', 'backward') + ' or wheel', 'Forward / back along view'),
+            (lambda k: k.label('horizontal_forward', 'horizontal_backward'), 'Horizontal forward / back'),
+            (lambda k: k.label('strafe_left', 'strafe_right'), 'Strafe left / right'),
+            (lambda k: k.label('rise', 'descend'), 'Move up / down'),
+            (lambda k: k.label('look_left', 'look_right'), 'Look left / right'),
+            (lambda k: k.label('look_up', 'look_down'), 'Look up / down'),
+            (lambda _: 'Left drag / right drag', 'Look around / pan'),
+            (lambda _: 'Left click', 'Inspect a point'),
+            (lambda k: k.label('copy_coordinate'), 'Copy selected coordinate'),
+            (lambda k: k.label('fit_view', 'top_view'), 'Fit / top view'),
+            (lambda k: k.label('cycle_colors', 'ground_only'), 'Color / ground only'),
+            (lambda k: k.label('cycle_point_size'), 'Cycle point diameter presets'),
+            (lambda k: k.label('open_file'), 'Open point cloud'),
+            (lambda k: k.label('open_folder'), 'Open folder'),
+            (lambda k: k.label('close'), 'Close'),
         ]:
-            key_label, action_label = QLabel(key), QLabel(action)
+            key_label, action_label = QLabel(formatter(keys)), QLabel(action)
             key_label.setWordWrap(True)
             action_label.setWordWrap(True)
             control_layout.addRow(key_label, action_label)
-        sections = {
+            self.nav_shortcut_labels.append((key_label, formatter))
+        self.sections = {
             'classifications': classes,
             'tile_overview': overview,
             'coordinates': coordinates,
@@ -1909,11 +1917,26 @@ class Sidebar(QScrollArea):
             'navigation': navigation,
         }
         for section, expanded in keys.sidebar_sections:
-            panel = sections[section]
+            panel = self.sections[section]
             panel.set_expanded(expanded)
             layout.addWidget(panel)
         layout.addStretch()
         self.hidden, self.before_ground = set(), None
+
+    def apply_settings(self, keys):
+        self.palette_rgba = keys.palette
+        self.copy_coordinate_action.setShortcut(keys.shortcuts['copy_coordinate'])
+        self.copy_coordinate_button.setToolTip(f'Copy WGS 84 coordinate ({keys.label("copy_coordinate")})')
+        self.jump_hint.setText(f'WGS 84 latitude, longitude  ·  {keys.label("jump_to_point")}')
+        self.faces_hint.setText(f'{keys.label("toggle_faces")}  ·  Points / faces')
+        self.dem_hint.setText(f'{keys.label("toggle_dem")}  ·  Points / DEM')
+        self.orbit_key_label.setText(keys.label('toggle_orbit'))
+        for label_widget, formatter in self.nav_shortcut_labels:
+            label_widget.setText(formatter(keys))
+        for index, (section, expanded) in enumerate(keys.sidebar_sections):
+            panel = self.sections[section]
+            panel.set_expanded(expanded)
+            self.body_layout.insertWidget(index, panel)
 
     def set_classes(self, counts, *, reset=True):
         if reset:
@@ -2680,10 +2703,10 @@ class TerrainWindow(QMainWindow):
             file_menu.addAction('&Download point clouds…', self.choose_download)
             file_menu.addAction('Point cloud download options…', self.choose_download_options)
             file_menu.addAction('Google Maps satellite view download options…', self.choose_satellite_options)
-            close_action = QAction(self)
-            close_action.setShortcut(keys.shortcuts['close'])
-            close_action.triggered.connect(self.close)
-            self.addAction(close_action)
+            self.close_action = QAction(self)
+            self.close_action.setShortcut(keys.shortcuts['close'])
+            self.close_action.triggered.connect(self.close)
+            self.addAction(self.close_action)
 
             view_menu = self.menuBar().addMenu('&View')
             self.satellite = SatelliteOverlay(self)
@@ -2696,11 +2719,11 @@ class TerrainWindow(QMainWindow):
 
             self.sidebar = Sidebar(keys)
             self.addAction(self.sidebar.copy_coordinate_action)
-            faces_action = QAction('Switch points / faces', self)
-            faces_action.setShortcut(keys.shortcuts['toggle_faces'])
-            faces_action.setAutoRepeat(False)
-            faces_action.triggered.connect(self.toggle_faces)
-            self.addAction(faces_action)
+            self.faces_action = QAction('Switch points / faces', self)
+            self.faces_action.setShortcut(keys.shortcuts['toggle_faces'])
+            self.faces_action.setAutoRepeat(False)
+            self.faces_action.triggered.connect(self.toggle_faces)
+            self.addAction(self.faces_action)
             self.sidebar.build_mesh_button.clicked.connect(self.build_triangulation)
             self.sidebar.overview.tile_menu_requested.connect(self.show_tile_menu)
             self.mesh_prepare.progress.connect(self.sidebar.show_mesh_status)
@@ -2710,11 +2733,11 @@ class TerrainWindow(QMainWindow):
             self.mesh_loader.ready.connect(self.mesh_ready)
             self.mesh_loader.failed.connect(self.mesh_failed)
             self.viewport.mesh_failed.connect(self.mesh_upload_failed)
-            dem_action = QAction('Switch points / DEM', self)
-            dem_action.setShortcut(keys.shortcuts['toggle_dem'])
-            dem_action.setAutoRepeat(False)
-            dem_action.triggered.connect(self.toggle_dem)
-            self.addAction(dem_action)
+            self.dem_action = QAction('Switch points / DEM', self)
+            self.dem_action.setShortcut(keys.shortcuts['toggle_dem'])
+            self.dem_action.setAutoRepeat(False)
+            self.dem_action.triggered.connect(self.toggle_dem)
+            self.addAction(self.dem_action)
             self.sidebar.build_dem_button.clicked.connect(self.build_dem_or_toggle)
             self.dem_prepare.progress.connect(self.sidebar.show_dem_status)
             self.dem_prepare.ready.connect(self.start_dem_worker)
@@ -2724,16 +2747,16 @@ class TerrainWindow(QMainWindow):
             self.dem_loader.ready.connect(self.dem_ready)
             self.dem_loader.failed.connect(self.dem_failed)
             self.viewport.dem_failed.connect(self.dem_upload_failed)
-            orbit_action = QAction('Orbit with arrow keys', self)
-            orbit_action.setShortcut(keys.shortcuts['toggle_orbit'])
-            orbit_action.setAutoRepeat(False)
-            orbit_action.triggered.connect(self.sidebar.orbit_checkbox.toggle)
-            self.addAction(orbit_action)
+            self.orbit_action = QAction('Orbit with arrow keys', self)
+            self.orbit_action.setShortcut(keys.shortcuts['toggle_orbit'])
+            self.orbit_action.setAutoRepeat(False)
+            self.orbit_action.triggered.connect(self.sidebar.orbit_checkbox.toggle)
+            self.addAction(self.orbit_action)
             self.sidebar.orbit_checkbox.toggled.connect(self.viewport.set_orbit)
-            jump_action = QAction('Jump to point', self)
-            jump_action.setShortcut(keys.shortcuts['jump_to_point'])
-            jump_action.triggered.connect(self.sidebar.focus_jump)
-            self.addAction(jump_action)
+            self.jump_action = QAction('Jump to point', self)
+            self.jump_action.setShortcut(keys.shortcuts['jump_to_point'])
+            self.jump_action.triggered.connect(self.sidebar.focus_jump)
+            self.addAction(self.jump_action)
             self.sidebar.jump_requested.connect(self.jump_to_point)
             self.sidebar.coordinate_copied.connect(lambda coordinate: self.show_toast(f'Copied "{coordinate}"'))
             self.toast = QLabel(self)
@@ -2832,6 +2855,28 @@ class TerrainWindow(QMainWindow):
             self.open_folder(Path(folder))
         self.viewport.setFocus()
 
+    def apply_settings(self, keys):
+        self.viewport.keys = keys
+        self.viewport.set_point_size(keys.point_size)
+        if self.viewport.renderer is not None:
+            self.viewport.makeCurrent()
+            self.viewport.renderer.set_palette(keys.palette)
+            self.viewport.doneCurrent()
+        self.center_scan = load_center_scan() if keys.center_pick_backend == 'auto' else None
+        self.open_action.setShortcut(keys.shortcuts['open_file'])
+        self.open_folder_action.setShortcut(keys.shortcuts['open_folder'])
+        if self.sidebar is not None:
+            self.close_action.setShortcut(keys.shortcuts['close'])
+            self.satellite_action.setShortcut(keys.shortcuts['toggle_satellite'])
+            self.faces_action.setShortcut(keys.shortcuts['toggle_faces'])
+            self.dem_action.setShortcut(keys.shortcuts['toggle_dem'])
+            self.orbit_action.setShortcut(keys.shortcuts['toggle_orbit'])
+            self.jump_action.setShortcut(keys.shortcuts['jump_to_point'])
+            self.sidebar.apply_settings(keys)
+        if self.satellite is not None:
+            self.satellite.cache.max_tile_distances = keys.satellite_cache_tile_distances
+            self.satellite.prune_cache()
+
     def open_folder(self, folder):
         nav = self.navigation_downloads
         dialog = self.download_dialog
@@ -2844,9 +2889,12 @@ class TerrainWindow(QMainWindow):
             folder = folder.expanduser().resolve(strict=True)
             if not folder.is_dir():
                 raise NotADirectoryError(str(folder))
+            ensure_folder_settings(folder, SETTINGS_PATH)
+            content, source = load_folder_settings(SETTINGS_PATH, folder)
+            new_keys = ViewerSettings(SETTINGS_PATH, content, source=source)
             cache = folder_cache(folder)
             cache.mkdir(parents=True, exist_ok=True)
-        except (OSError, RuntimeError) as error:
+        except (OSError, RuntimeError, ValueError) as error:
             self.statusBar().showMessage(f'Could not open folder: {error}', 6000)
             return
         self.cancel_point_jump()
@@ -2869,6 +2917,7 @@ class TerrainWindow(QMainWindow):
             worker.cache_dir = cache
             worker.closing = False
         self.viewport.clear_scene()
+        self.apply_settings(new_keys)
         self.sidebar.overview.set_tiles(self.viewport.tiles)
         self.sidebar.show_selection()
         self.clear_scene_readouts()
@@ -3943,8 +3992,20 @@ class TerrainWindow(QMainWindow):
 
 
 def run_qt(args):
-    content = read_settings(SETTINGS_PATH)
-    keys = ViewerSettings(SETTINGS_PATH, content)
+    global_content = read_settings(SETTINGS_PATH)
+    source_dirs = getattr(args, 'tile_dirs', None)
+    startup_folder = (source_dirs[0].expanduser().resolve() if source_dirs else
+                      default_folder(global_content, SETTINGS_PATH))
+    if args.tile is None and not args.benchmark:
+        if startup_folder.is_dir():
+            try:
+                ensure_folder_settings(startup_folder, SETTINGS_PATH)
+            except OSError as error:
+                print(f'Terrain: could not create {startup_folder / "settings.yaml"}: {error}', file=sys.stderr)
+        content, source = load_folder_settings(SETTINGS_PATH, startup_folder, global_content=global_content)
+    else:
+        content, source = global_content, SETTINGS_PATH.name
+    keys = ViewerSettings(SETTINGS_PATH, content, source=source)
     format = QSurfaceFormat()
     format.setRenderableType(QSurfaceFormat.RenderableType.OpenGL)
     format.setVersion(2, 1)

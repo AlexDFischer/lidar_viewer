@@ -25,16 +25,71 @@ SINKHOLE_DEFAULTS = {
 }
 
 
-def read_settings(path):
+def _source_label(source):
+    return source.name if isinstance(source, Path) else str(source)
+
+
+def folder_settings_template(global_settings_path):
+    return (
+        '# Project-specific Terrain settings for this folder.\n'
+        '# Any setting you add here overrides the global defaults in:\n'
+        f'#   {Path(global_settings_path).resolve()}\n'
+        '# Leave this file empty to use the global settings, or add only the\n'
+        '# settings you want to change for this project folder.\n'
+    )
+
+
+def ensure_folder_settings(folder, global_settings_path):
+    path = Path(folder) / 'settings.yaml'
+    if path.exists():
+        return path
+    try:
+        with open(path, 'x', encoding='utf-8') as handle:
+            handle.write(folder_settings_template(global_settings_path))
+    except FileExistsError:
+        pass
+    return path
+
+
+def read_settings(path, *, allow_empty=False):
     import yaml
 
+    path = Path(path)
+    label = str(path) if allow_empty else path.name
     try:
         content = yaml.safe_load(path.read_text(encoding='utf-8'))
     except (OSError, UnicodeError, yaml.YAMLError) as error:
-        raise ValueError(f'Could not load {path.name}: {error}') from error
+        raise ValueError(f'Could not load {label}: {error}') from error
+    if content is None and allow_empty:
+        return {}
     if not isinstance(content, dict):
-        raise ValueError(f'{path.name} requires a settings mapping.')
+        raise ValueError(f'{label} requires a settings mapping.')
     return content
+
+
+def merge_settings(base, override):
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(merged.get(key), dict) and isinstance(value, dict):
+            merged[key] = merge_settings(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def load_folder_settings(global_path, folder=None, *, global_content=None):
+    global_path = Path(global_path)
+    if global_content is None:
+        global_content = read_settings(global_path)
+    if folder is None:
+        return global_content, global_path.name
+    override_path = Path(folder) / 'settings.yaml'
+    if not override_path.is_file() or override_path.resolve() == global_path.resolve():
+        return global_content, global_path.name
+    override = read_settings(override_path, allow_empty=True)
+    if not override:
+        return global_content, global_path.name
+    return merge_settings(global_content, override), str(override_path)
 
 
 def default_folder(content, path):
@@ -49,35 +104,38 @@ def folder_cache(folder):
 
 
 def center_pick_backend(content, path):
+    label = _source_label(path)
     backend = content.get('center_pick_backend', 'auto')
     if backend not in ('auto', 'python'):
-        raise ValueError(f'{path.name}: center_pick_backend must be auto or python.')
+        raise ValueError(f'{label}: center_pick_backend must be auto or python.')
     return backend
 
 
 def satellite_cache_tile_distances(content, path):
+    label = _source_label(path)
     distance = content.get('satellite_cache_tile_distances', 10)
     if type(distance) not in (int, float) or not math.isfinite(distance) or distance < 0:
-        raise ValueError(f'{path.name}: satellite_cache_tile_distances must be a non-negative finite number.')
+        raise ValueError(f'{label}: satellite_cache_tile_distances must be a non-negative finite number.')
     return float(distance)
 
 
 def sidebar_sections(content, path):
+    label = _source_label(path)
     entries = content.get('sidebar_sections', [])
     if not isinstance(entries, list):
-        raise ValueError(f'{path.name}: sidebar_sections must be a list.')
+        raise ValueError(f'{label}: sidebar_sections must be a list.')
     configured = {}
     for index, entry in enumerate(entries, start=1):
         if not isinstance(entry, dict) or entry.keys() - {'section', 'expanded'}:
-            raise ValueError(f'{path.name}: sidebar_sections entry {index} needs a section and optional expanded flag.')
+            raise ValueError(f'{label}: sidebar_sections entry {index} needs a section and optional expanded flag.')
         section = entry.get('section')
         if section not in SIDEBAR_SECTIONS:
-            raise ValueError(f'{path.name}: unknown sidebar section {section!r} in entry {index}.')
+            raise ValueError(f'{label}: unknown sidebar section {section!r} in entry {index}.')
         if section in configured:
-            raise ValueError(f'{path.name}: sidebar section {section!r} appears more than once.')
+            raise ValueError(f'{label}: sidebar section {section!r} appears more than once.')
         expanded = entry.get('expanded', True)
         if not isinstance(expanded, bool):
-            raise ValueError(f'{path.name}: expanded must be true or false for sidebar section {section!r}.')
+            raise ValueError(f'{label}: expanded must be true or false for sidebar section {section!r}.')
         configured[section] = expanded
     for section in SIDEBAR_SECTIONS:
         configured.setdefault(section, True)

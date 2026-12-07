@@ -245,7 +245,11 @@ and can contain errors. Class names follow the [ASPRS LAS 1.4 specification](htt
 
 ### Settings
 
-Edit [settings.yaml](settings.yaml) and restart Terrain to apply changes.
+Edit [settings.yaml](settings.yaml) for global defaults (restart Terrain to
+apply changes). Each project folder can also have its own `settings.yaml`
+that overrides only the settings you want to change for that folder. When
+Terrain opens a project folder without a `settings.yaml`, it creates an
+empty one with a comment pointing to the global [settings.yaml](settings.yaml).
 
 - `keys` maps actions to a quoted key or chord such as `"J"` or `"Ctrl+O"`.
   The Navigation section displays the active bindings.

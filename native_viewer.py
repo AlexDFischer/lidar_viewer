@@ -548,6 +548,10 @@ class Renderer:
         self.DeleteTextures(1, C.byref(self.palette))
         self.DeleteProgram(self.program)
 
+    def set_palette(self, palette):
+        self.palette_rgba = palette
+        self.set_hidden_classes(self.hidden_classes)
+
     def set_hidden_classes(self, hidden):
         self.UseProgram(self.program)
         entries = bytearray(self.palette_rgba)
