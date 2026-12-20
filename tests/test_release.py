@@ -124,7 +124,7 @@ class ReleaseScriptTests(unittest.TestCase):
     def test_install_script_fresh_install_and_upgrade_preserves_user_files(self):
         real_install_sh = Path(__file__).resolve().parents[1] / 'install.sh'
         with TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
+            tmp_path = Path(tmp).resolve()
             source = tmp_path / 'release'
             install_dir = tmp_path / 'share' / 'yale'
             bin_dir = tmp_path / 'bin'
