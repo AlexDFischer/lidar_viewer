@@ -10,7 +10,13 @@ as shaded terrain meshes.
 
 ### Install from a release
 
-Download the release archive for your platform (`linux-x86_64`, `linux-arm64`, `macos-arm64`, or `macos-x86_64`), extract it, and run `./install.sh`:
+Install the latest release on Linux (`x86_64` / `arm64`) or macOS (Apple Silicon / Intel):
+
+```sh
+curl -fsSL https://caves.science/install.sh | sh
+```
+
+Or download a release archive manually (`linux-x86_64`, `linux-arm64`, `macos-arm64`, or `macos-x86_64`), extract it, and run `./install.sh`:
 
 ```sh
 tar -xzf yale-*.tar.gz
