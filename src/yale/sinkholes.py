@@ -225,13 +225,19 @@ def _gdal_library():
     lib = ctypes.CDLL(library)
     lib.GDALAllRegister()
     for name, restype, argtypes in [
+        ('GDALOpen', ctypes.c_void_p, [ctypes.c_char_p, ctypes.c_int]),
         ('GDALGetDriverByName', ctypes.c_void_p, [ctypes.c_char_p]),
         ('GDALCreate', ctypes.c_void_p,
          [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
           ctypes.c_int, ctypes.POINTER(ctypes.c_char_p)]),
+        ('GDALGetRasterXSize', ctypes.c_int, [ctypes.c_void_p]),
+        ('GDALGetRasterYSize', ctypes.c_int, [ctypes.c_void_p]),
+        ('GDALGetGeoTransform', ctypes.c_int, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_double)]),
         ('GDALSetGeoTransform', ctypes.c_int, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_double)]),
+        ('GDALGetProjectionRef', ctypes.c_char_p, [ctypes.c_void_p]),
         ('GDALSetProjection', ctypes.c_int, [ctypes.c_void_p, ctypes.c_char_p]),
         ('GDALGetRasterBand', ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_int]),
+        ('GDALGetRasterNoDataValue', ctypes.c_double, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]),
         ('GDALSetRasterNoDataValue', ctypes.c_int, [ctypes.c_void_p, ctypes.c_double]),
         ('GDALRasterIO', ctypes.c_int,
          [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
@@ -245,6 +251,69 @@ def _gdal_library():
         fn.restype = restype
         fn.argtypes = argtypes
     return lib
+
+
+def read_dem_geotiff(path):
+    """Read a single-band GeoTIFF DEM into south-up float32 dem_z with georeferencing metadata."""
+    path = Path(path).expanduser().resolve()
+    if not path.is_file():
+        raise ValueError(f'DEM file not found: {path}')
+    lib = _gdal_library()
+    dataset = lib.GDALOpen(str(path).encode('utf-8'), 0)  # GA_ReadOnly = 0
+    if not dataset:
+        raise RuntimeError(f'GDAL could not open DEM GeoTIFF {path}.')
+    try:
+        nx = int(lib.GDALGetRasterXSize(dataset))
+        ny = int(lib.GDALGetRasterYSize(dataset))
+        if nx < 1 or ny < 1:
+            raise ValueError(f'DEM GeoTIFF {path} has invalid dimensions ({nx}x{ny}).')
+        gt = (ctypes.c_double * 6)()
+        if lib.GDALGetGeoTransform(dataset, gt) != 0:
+            raise ValueError(f'DEM GeoTIFF {path} has no valid GeoTransform.')
+        if abs(gt[2]) > 1e-9 or abs(gt[4]) > 1e-9:
+            raise ValueError(f'Rotated DEM GeoTIFFs are not supported ({path}).')
+        res_x = abs(float(gt[1]))
+        res_y = abs(float(gt[5]))
+        if res_x <= 0 or res_y <= 0:
+            raise ValueError(f'DEM GeoTIFF {path} has invalid pixel resolution.')
+        if abs(res_x - res_y) > 1e-4 * max(res_x, res_y):
+            raise ValueError(f'DEM GeoTIFF {path} requires square pixels (got {res_x} x {res_y}).')
+        resolution = res_x
+
+        band = lib.GDALGetRasterBand(dataset, 1)
+        if not band:
+            raise RuntimeError(f'GDAL could not access band 1 of {path}.')
+        has_nodata = ctypes.c_int(0)
+        nodata_val = lib.GDALGetRasterNoDataValue(band, ctypes.byref(has_nodata))
+
+        buf = np.empty((ny, nx), dtype=np.float32)
+        if lib.GDALRasterIO(band, 0, 0, 0, nx, ny, buf.ctypes.data, nx, ny, 6, 0, 0) != 0:
+            raise RuntimeError(f'GDAL failed reading raster data from {path}.')
+        if has_nodata.value and not math.isnan(nodata_val):
+            buf[buf == np.float32(nodata_val)] = np.nan
+
+        if float(gt[5]) < 0:
+            dem_z = np.ascontiguousarray(buf[::-1, :])
+            y_min = float(gt[3]) + ny * float(gt[5])
+        else:
+            dem_z = np.ascontiguousarray(buf)
+            y_min = float(gt[3])
+        x_min = float(gt[0])
+
+        proj_bytes = lib.GDALGetProjectionRef(dataset)
+        wkt = proj_bytes.decode('utf-8', errors='replace').strip() if proj_bytes else ''
+        srs = {'compoundwkt': wkt, 'horizontal': wkt} if wkt else {}
+    finally:
+        lib.GDALClose(dataset)
+
+    return {
+        'dem_z': dem_z,
+        'x_min': x_min,
+        'y_min': y_min,
+        'resolution': resolution,
+        'origin': [0.0, 0.0, 0.0],
+        'srs': srs,
+    }
 
 
 def write_geotiff(path, dem_z, x_min, y_min, resolution, origin, srs=None):

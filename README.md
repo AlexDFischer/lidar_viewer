@@ -8,15 +8,29 @@ as shaded terrain meshes.
 
 ## Install and open files
 
+### Install from a release
+
+Download the release archive for your platform (`linux-x86_64`, `macos-arm64`, or `macos-x86_64`), extract it, and run `./install.sh`:
+
+```sh
+tar -xzf yale-*.tar.gz
+cd yale-*
+./install.sh
+```
+
+`install.sh` installs Pixi if needed, copies YALE (with prebuilt Rust kernels and `example_settings.yaml`) into `~/.local/share/yale` without overwriting any existing `default_project/` or `settings.yaml`, sets up the Pixi environment, and symlinks `~/.local/bin/yale`.
+
+### Run from a source checkout
+
 Install Pixi, put a LAS or LAZ file where YALE can read it, and run
 from the repository root. See the [Pixi installation page](https://pixi.prefix.dev/latest/installation/).
 
 ```sh
-pixi install --locked
+pixi install -e dev --locked
 pixi run --locked viewer
 ```
 
-YALE catalogs LAS/LAZ files in the startup folder, `downloads/` by
+YALE catalogs LAS/LAZ files in the startup folder, `default_project/` by
 default. Set `default_folder` in [settings.yaml](settings.yaml) to change it.
 Relative paths are resolved from the repository root. It opens the largest group sharing a coordinate
 reference system and reports how many other tiles were found. Tiles
@@ -45,9 +59,41 @@ replaces the current set. Tiles opened together must share their horizontal
 and vertical coordinate reference systems. The first tile sets the initial
 view and the reference width for the multi-tile drawing limits.
 
+## Headless CLI
+
+Once installed (`yale` on `PATH`) or via `pixi run yale ...`, YALE provides headless commands for bulk downloading and processing LiDAR tiles without launching the GUI:
+
+```sh
+# 1. (Optional, only for AWS Requester Pays) Sign in via AWS CLI
+yale aws login [--profile PROFILE] [--sso] [--region REGION]
+
+# 2. Bulk-download point clouds for 1 point, a 2-point rectangle, or a 3+ point polygon
+yale download-point-clouds "32.04, -104.73" "32.06, -104.71" -o ./my_project/tiles
+
+# 3. Build DEMs, export hillshade GeoTIFFs + sinkhole GeoJSONs, and optionally add to QGIS
+yale hillshade-sinkholes -pc ./my_project/tiles --settings ./my_project/settings.yaml
+```
+
+You can also split DEM generation and hillshade/sinkhole extraction into separate steps:
+
+```sh
+yale dem ./my_project/tiles -o ./my_project/dems --settings ./my_project/settings.yaml
+yale hillshade-sinkholes -d ./my_project/dems --settings ./my_project/settings.yaml
+```
+
+| Command | Purpose |
+| --- | --- |
+| `yale viewer [TILE]` | Launch the interactive OpenGL viewer. |
+| `yale aws login` | Sign in to AWS (console or `--sso`) and verify/save the profile. |
+| `yale download-point-clouds POINT [...]` | Search and download USGS point clouds (`--settings`, `-m/--method`, `-o/--output-dir`, `--radius-km`, `--dry-run`, `-y/--yes`). |
+| `yale dem TILE_OR_DIR [...]` | Build bare-earth DEM caches and optional GeoTIFFs (`--settings`, `-o/--dem-folder`, `--cache-dir`). |
+| `yale hillshade-sinkholes (-pc \| -d) PATH [...]` | Export hillshades, sinkhole GeoJSONs, and optional QGIS layers from point clouds (`-pc`) or GeoTIFF DEMs (`-d`). |
+
+Run `yale <command> --help` for full options.
+
 ### Download from USGS
 
-1. Under **File → Point cloud download options**, choose **USGS National Map (free)** or
+1. Under **File → Settings… (Downloads)**, choose **USGS National Map (free)** or
    **USGS S3 (Requester Pays)** and save. Then open **File → Download point clouds**.
 2. Enter a WGS 84 latitude and longitude, or click **Use view center** when
    viewing a georeferenced tile. **Search distance** is the distance from
@@ -83,7 +129,7 @@ coordinate reference system is saved to disk and can be opened separately.
 
 ### Use AWS Requester Pays
 
-Select **USGS S3 (Requester Pays)** in **File → Point cloud download options** to see
+Select **USGS S3 (Requester Pays)** in **File → Settings… (Downloads)** to see
 AWS sign-in, current ledger usage, and monthly limits. Use an IAM user or
 role with read access to `usgs-lidar` in `us-west-2`. See the
 [USGS Requester Pays instructions](https://www.usgs.gov/media/files/lidar-point-cloud-aws-requester-pays-instructions).
@@ -129,7 +175,7 @@ including the S3 keys it checked. To save the terminal output as well,
 run this from the repository root.
 
 ```sh
-pixi run --locked yale 2>&1 | tee /tmp/yale.log
+pixi run --locked viewer 2>&1 | tee /tmp/yale.log
 ```
 
 ### What Pixi installs
@@ -350,7 +396,7 @@ classification colors.
 
 The open folder holds the LAS/LAZ originals. YALE stores derived files
 under `.cache/full-resolution/` inside it, so the default path is
-`downloads/.cache/full-resolution/`. Use `--cache-dir /path/to/cache`
+`default_project/.cache/full-resolution/`. Use `--cache-dir /path/to/cache`
 to override that location at startup.
 
 | Cache file | Contents |

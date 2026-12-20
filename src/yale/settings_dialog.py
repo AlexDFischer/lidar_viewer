@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import copy
+import html
 from importlib.util import find_spec
 from pathlib import Path
+import re
+import sqlite3
 import types
 from typing import Any, Literal, Union, get_args, get_origin
 
@@ -30,12 +33,14 @@ elif find_spec('PyQt6'):
 else:
     raise RuntimeError('Install PySide6 or PyQt6 to run the Qt viewer.')
 
+from yale.downloads import PAID_PROVIDER, paid_ledger
 from yale.lidar_classes import CLASSES, class_label
+from yale.satellite import GOOGLE_TILE_KEY, satellite_options, save_satellite_options
 from yale.viewer_config import (
     SIDEBAR_SECTIONS, SIDEBAR_SECTION_LABELS, SettingFieldSpec, YaleSettings,
-    delete_nested_value, folder_settings_template, format_validation_error, get_nested_value,
-    grouped_setting_fields, merge_settings, overridden_paths, read_settings, set_nested_value,
-    write_settings,
+    delete_nested_value, diff_settings, folder_settings_template, format_validation_error,
+    get_nested_value, global_settings_header, grouped_setting_fields, merge_settings,
+    overridden_paths, read_settings, set_nested_value, write_settings,
 )
 
 
@@ -119,11 +124,12 @@ class _SpinFloatEditor(_FieldEditor):
 
 
 class _LiteralComboEditor(_FieldEditor):
-    def __init__(self, choices: tuple[Any, ...], parent=None):
+    def __init__(self, choices: tuple[Any, ...], labels: dict[Any, str] | None = None, parent=None):
         super().__init__(parent)
         self.combo = QComboBox(self)
         for choice in choices:
-            self.combo.addItem(str(choice), choice)
+            text = labels.get(choice, str(choice)) if labels else str(choice)
+            self.combo.addItem(text, choice)
         self.combo.currentIndexChanged.connect(lambda _i: self.changed.emit())
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -539,7 +545,7 @@ def _create_editor(spec: SettingFieldSpec, base_dir_getter, parent=None) -> _Fie
         return _ClassColorsEditor(parent=parent)
 
     if get_origin(inner) is Literal:
-        return _LiteralComboEditor(get_args(inner), parent=parent)
+        return _LiteralComboEditor(get_args(inner), labels=extra.get('choice_labels'), parent=parent)
     if inner is bool:
         return _BoolEditor(parent=parent)
     if inner is int:
@@ -547,6 +553,29 @@ def _create_editor(spec: SettingFieldSpec, base_dir_getter, parent=None) -> _Fie
     if inner is float:
         return _SpinFloatEditor(spec.field_info, extra, parent=parent)
     return _TextEditor(nullable=nullable, parent=parent)
+
+
+_URL_RE = re.compile(r'https?://[^\s<>()]+')
+
+
+def _linkify_description(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        url = match.group(0)
+        trailing = ''
+        while url and url[-1] in '.,;:!?':
+            trailing = url[-1] + trailing
+            url = url[:-1]
+        escaped = html.escape(url, quote=True)
+        return f'<a href="{escaped}">{escaped}</a>{html.escape(trailing)}'
+
+    parts = []
+    pos = 0
+    for match in _URL_RE.finditer(text):
+        parts.append(html.escape(text[pos:match.start()]))
+        parts.append(_replace(match))
+        pos = match.end()
+    parts.append(html.escape(text[pos:]))
+    return ''.join(parts)
 
 
 class _SettingRow(QWidget):
@@ -608,7 +637,13 @@ class _SettingRow(QWidget):
         layout.addWidget(editor)
 
         if spec.description:
-            self.desc_label = QLabel(spec.description, self)
+            if _URL_RE.search(spec.description):
+                self.desc_label = QLabel(_linkify_description(spec.description), self)
+                self.desc_label.setTextFormat(Qt.TextFormat.RichText)
+                self.desc_label.setOpenExternalLinks(True)
+                self.desc_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+            else:
+                self.desc_label = QLabel(spec.description, self)
             self.desc_label.setWordWrap(True)
             self.desc_label.setStyleSheet('color: #777; font-size: 11px;')
             layout.addWidget(self.desc_label)
@@ -625,7 +660,8 @@ class SettingsDialog(QDialog):
     settings_applied = Signal()
 
     def __init__(self, global_path: Path, project_folder: Path | None = None, *,
-                 shortcut_validator=None, parent=None):
+                 shortcut_validator=None, aws_credentials_factory=None,
+                 initial_group: str | None = None, parent=None):
         super().__init__(parent)
         self.setWindowTitle('Settings')
         self.resize(900, 680)
@@ -638,6 +674,14 @@ class SettingsDialog(QDialog):
             else None
         )
         self.shortcut_validator = shortcut_validator
+        self._aws_credentials_factory = aws_credentials_factory
+        self._aws_credentials_panel = None
+        self._aws_section = None
+        self._aws_usage_label = None
+        self._google_api_section = None
+        self._google_api_key_edit = None
+        self._google_env_key = False
+        self._google_key_edited = False
 
         self._global_defaults = YaleSettings().model_dump()
         self._global_data = merge_settings(self._global_defaults, read_settings(self.global_path))
@@ -646,7 +690,7 @@ class SettingsDialog(QDialog):
         else:
             self._project_overrides = {}
 
-        self._scope = 'project' if self.project_path is not None else 'global'
+        self._scope = 'global'
         self._loading_ui = False
         self.rows: dict[str, _SettingRow] = {}
 
@@ -666,12 +710,10 @@ class SettingsDialog(QDialog):
         scope_bar.addStretch()
         root.addLayout(scope_bar)
 
+        self.global_radio.setChecked(True)
         if self.project_path is None:
             self.project_radio.setEnabled(False)
             self.project_radio.setToolTip('Open a separate project folder to edit per-project overrides.')
-            self.global_radio.setChecked(True)
-        else:
-            self.project_radio.setChecked(True)
 
         self.scope_banner = QLabel(self)
         self.scope_banner.setWordWrap(True)
@@ -714,16 +756,21 @@ class SettingsDialog(QDialog):
                 editor = _create_editor(spec, self._active_base_dir, parent=container)
                 row = _SettingRow(spec, editor, parent=container)
                 editor.changed.connect(lambda p=spec.path: self._on_field_changed(p))
-                row.reset_button.clicked.connect(lambda _c=False, p=spec.path: self._reset_project_override(p))
+                row.reset_button.clicked.connect(lambda _c=False, p=spec.path: self._reset_field(p))
                 self.rows[spec.path] = row
                 form_layout.addWidget(row)
+
+            if group_name == 'Downloads':
+                self._build_downloads_extras(container, form_layout)
 
             form_layout.addStretch()
             scroll.setWidget(container)
             self.group_stack.addWidget(scroll)
 
         self.group_list.currentRowChanged.connect(self.group_stack.setCurrentIndex)
-        if self.group_names:
+        if initial_group and self.select_group(initial_group):
+            pass
+        elif self.group_names:
             self.group_list.setCurrentRow(0)
 
         body.addWidget(self.group_stack, 1)
@@ -753,6 +800,7 @@ class SettingsDialog(QDialog):
         root.addWidget(buttons)
 
         self._refresh_ui()
+        self._snapshot_saved_state()
 
     @property
     def scope(self) -> str:
@@ -818,8 +866,7 @@ class SettingsDialog(QDialog):
                     row.editor.setEnabled(True)
                     row.editor.set_value(value)
                     row.override_warning.setVisible(self.project_path is not None and is_overridden and not global_only)
-                    row.reset_button.hide()
-                    row.scope_badge.hide()
+                    self._update_global_row_state(path)
                 else:
                     value = get_nested_value(merged, path)
                     row.editor.set_value(value)
@@ -832,6 +879,7 @@ class SettingsDialog(QDialog):
                         row.scope_badge.show()
                     else:
                         row.editor.setEnabled(True)
+                        row.reset_button.setText('Reset to global')
                         row.reset_button.setVisible(is_overridden)
                         if is_overridden:
                             row.scope_badge.setText('Overridden in project')
@@ -840,8 +888,116 @@ class SettingsDialog(QDialog):
                             row.scope_badge.setText('Using global setting')
                             row.scope_badge.setStyleSheet('color: #0d9488; font-weight: bold; font-size: 11px;')
                         row.scope_badge.show()
+            self._update_downloads_visibility()
         finally:
             self._loading_ui = False
+
+    def _build_downloads_extras(self, container: QWidget, form_layout: QVBoxLayout) -> None:
+        self._aws_section = QWidget(container)
+        aws_layout = QVBoxLayout(self._aws_section)
+        aws_layout.setContentsMargins(0, 8, 0, 8)
+        aws_layout.setSpacing(6)
+        aws_header = QLabel('<b>AWS Requester Pays sign-in &amp; usage</b>', self._aws_section)
+        aws_layout.addWidget(aws_header)
+        if self._aws_credentials_factory is not None:
+            self._aws_credentials_panel = self._aws_credentials_factory(self._aws_section)
+            aws_layout.addWidget(self._aws_credentials_panel)
+        self._aws_usage_label = QLabel(self._aws_section)
+        self._aws_usage_label.setWordWrap(True)
+        self._aws_usage_label.setStyleSheet('color: #777; font-size: 11px;')
+        aws_layout.addWidget(self._aws_usage_label)
+        aws_sep = QFrame(self._aws_section)
+        aws_sep.setFrameShape(QFrame.Shape.HLine)
+        aws_sep.setFrameShadow(QFrame.Shadow.Sunken)
+        aws_layout.addWidget(aws_sep)
+        form_layout.addWidget(self._aws_section)
+
+        sat_opts = satellite_options()
+        self._google_env_key = bool(sat_opts['env_key'])
+        self._google_api_section = QWidget(container)
+        google_layout = QVBoxLayout(self._google_api_section)
+        google_layout.setContentsMargins(0, 8, 0, 8)
+        google_layout.setSpacing(6)
+        google_header = QLabel('<b>Google Map Tiles API key</b>', self._google_api_section)
+        google_layout.addWidget(google_header)
+        note = QLabel(
+            'Uses the Google Map Tiles API (tile.googleapis.com). Requests may count toward '
+            'Google Cloud billing. Saved keys are stored in your local YALE config directory '
+            '(not in settings.yaml).',
+            self._google_api_section,
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet('color: #777; font-size: 11px;')
+        google_layout.addWidget(note)
+        if self._google_env_key:
+            env_note = QLabel(
+                f'{GOOGLE_TILE_KEY} is set in the environment and takes precedence over a saved key.',
+                self._google_api_section,
+            )
+            env_note.setWordWrap(True)
+            env_note.setStyleSheet('color: #b45309; font-size: 11px;')
+            google_layout.addWidget(env_note)
+        key_row = QHBoxLayout()
+        key_row.setContentsMargins(0, 0, 0, 0)
+        self._google_api_key_edit = QLineEdit(sat_opts['saved_key'], self._google_api_section)
+        self._google_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self._google_api_key_edit.setPlaceholderText('Paste Google Map Tiles API key')
+        self._google_api_key_edit.textEdited.connect(self._on_google_key_edited)
+        key_row.addWidget(self._google_api_key_edit, 1)
+        show_key = QCheckBox('Show API key', self._google_api_section)
+        show_key.toggled.connect(
+            lambda visible: self._google_api_key_edit.setEchoMode(
+                QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password
+            )
+        )
+        key_row.addWidget(show_key)
+        google_layout.addLayout(key_row)
+        form_layout.addWidget(self._google_api_section)
+
+    def _on_google_key_edited(self, _text: str) -> None:
+        self._google_key_edited = True
+        self.error_label.hide()
+
+    def _update_downloads_visibility(self) -> None:
+        pc_row = self.rows.get('downloads.point_cloud_method')
+        paid_pc = pc_row is not None and pc_row.editor.get_value() == PAID_PROVIDER
+        for key in ('downloads.aws_monthly_usd_limit', 'downloads.aws_monthly_gib_limit', 'downloads.aws_usd_per_gib'):
+            row = self.rows.get(key)
+            if row is not None:
+                row.setVisible(paid_pc)
+        if self._aws_section is not None:
+            self._aws_section.setVisible(paid_pc)
+            if paid_pc and self._aws_usage_label is not None:
+                try:
+                    usage = paid_ledger().summary()
+                    self._aws_usage_label.setText(
+                        f'{usage["month"]} usage · ${usage["estimate_usd"]:,.4f} estimated · '
+                        f'{usage["budgeted_bytes"] / 1024**3:,.3f} GiB reserved · '
+                        f'{usage["requests"]:,} requests. Limits apply to YALE’s ledger.'
+                    )
+                except (OSError, sqlite3.Error):
+                    self._aws_usage_label.setText('Could not read the local AWS usage ledger.')
+        sat_row = self.rows.get('downloads.satellite_method')
+        paid_sat = sat_row is not None and sat_row.editor.get_value() == 'tile_api'
+        if self._google_api_section is not None:
+            self._google_api_section.setVisible(paid_sat)
+
+    def _is_global_non_default(self, path: str) -> bool:
+        value = get_nested_value(self._global_data, path)
+        default_value = get_nested_value(self._global_defaults, path)
+        return (type(value) is bool) != (type(default_value) is bool) or value != default_value
+
+    def _update_global_row_state(self, path: str) -> None:
+        row = self.rows[path]
+        is_non_default = self._is_global_non_default(path)
+        row.reset_button.setText('Reset to default')
+        row.reset_button.setVisible(is_non_default)
+        if is_non_default:
+            row.scope_badge.setText('Modified from default')
+            row.scope_badge.setStyleSheet('color: #2563eb; font-weight: bold; font-size: 11px;')
+            row.scope_badge.show()
+        else:
+            row.scope_badge.hide()
 
     def _on_field_changed(self, path: str) -> None:
         if self._loading_ui:
@@ -850,14 +1006,30 @@ class SettingsDialog(QDialog):
         value = row.editor.get_value()
         if self._scope == 'global':
             set_nested_value(self._global_data, path, value)
+            self._update_global_row_state(path)
         else:
             if row.spec.extra.get('global_only', False):
                 return
             set_nested_value(self._project_overrides, path, value)
+            row.reset_button.setText('Reset to global')
             row.reset_button.show()
             row.scope_badge.setText('Overridden in project')
             row.scope_badge.setStyleSheet('color: #2563eb; font-weight: bold; font-size: 11px;')
             row.scope_badge.show()
+        if path in ('downloads.point_cloud_method', 'downloads.satellite_method'):
+            self._update_downloads_visibility()
+        self.error_label.hide()
+
+    def _reset_field(self, path: str) -> None:
+        if self._scope == 'global':
+            self._reset_to_default(path)
+        else:
+            self._reset_project_override(path)
+
+    def _reset_to_default(self, path: str) -> None:
+        default_value = copy.deepcopy(get_nested_value(self._global_defaults, path))
+        set_nested_value(self._global_data, path, default_value)
+        self._refresh_ui()
         self.error_label.hide()
 
     def _reset_project_override(self, path: str) -> None:
@@ -906,8 +1078,21 @@ class SettingsDialog(QDialog):
                 self._show_error(str(error))
                 return False
 
+        effective_downloads = merged_model.downloads
+        if effective_downloads.satellite_method == 'tile_api' and self._google_api_key_edit is not None:
+            google_key = self._google_api_key_edit.text().strip()
+            if not google_key and not self._google_env_key:
+                self.select_group('Downloads')
+                self._show_error(f'Enter a Google Map Tiles API key or set {GOOGLE_TILE_KEY}.')
+                return False
+
         try:
-            write_settings(self.global_path, global_dump)
+            global_overrides = diff_settings(global_dump, self._global_defaults)
+            write_settings(
+                self.global_path,
+                global_overrides,
+                header_comment=global_settings_header(),
+            )
             if self.project_path is not None:
                 if self._project_overrides:
                     header = (
@@ -921,13 +1106,67 @@ class SettingsDialog(QDialog):
                     self.project_path.write_text(
                         folder_settings_template(self.global_path), encoding='utf-8'
                     )
-        except OSError as error:
+            if effective_downloads.point_cloud_method == PAID_PROVIDER:
+                paid_ledger().configure({
+                    'monthly_usd': effective_downloads.aws_monthly_usd_limit,
+                    'monthly_gib': effective_downloads.aws_monthly_gib_limit,
+                    'usd_per_gib': effective_downloads.aws_usd_per_gib,
+                })
+            if self._google_api_key_edit is not None and (
+                effective_downloads.satellite_method == 'tile_api' or self._google_key_edited
+            ):
+                save_satellite_options(
+                    effective_downloads.satellite_method,
+                    self._google_api_key_edit.text().strip(),
+                )
+                self._google_key_edited = False
+        except (OSError, ValueError, sqlite3.Error) as error:
             self._show_error(f'Could not save settings: {error}')
             return False
 
+        self._snapshot_saved_state()
         self.error_label.hide()
         self.settings_applied.emit()
         return True
+
+    def _snapshot_saved_state(self) -> None:
+        self._saved_global_data = copy.deepcopy(self._global_data)
+        self._saved_project_overrides = copy.deepcopy(self._project_overrides)
+        self._saved_google_key = (
+            self._google_api_key_edit.text().strip()
+            if self._google_api_key_edit is not None
+            else ''
+        )
+
+    def has_unsaved_changes(self) -> bool:
+        if self._global_data != self._saved_global_data:
+            return True
+        if self._project_overrides != self._saved_project_overrides:
+            return True
+        if self._google_api_key_edit is not None:
+            if self._google_api_key_edit.text().strip() != self._saved_google_key:
+                return True
+        return False
+
+    def _confirm_discard_changes(self) -> bool:
+        reply = QMessageBox.warning(
+            self,
+            'Unsaved changes',
+            'You have unapplied settings changes. Discard them and close?',
+            QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return reply == QMessageBox.StandardButton.Discard
+
+    def reject(self) -> None:
+        if self.has_unsaved_changes() and not self._confirm_discard_changes():
+            return
+        super().reject()
+
+    def done(self, result: int) -> None:
+        if self._aws_credentials_panel is not None:
+            self._aws_credentials_panel.stop()
+        super().done(result)
 
     def _show_error(self, message: str) -> None:
         self.error_label.setText(message)

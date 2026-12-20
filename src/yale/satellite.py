@@ -54,7 +54,7 @@ def satellite_options_file(config_dir=None):
     return path if path.is_absolute() else config_directory() / path
 
 
-def satellite_options(config_dir=None):
+def satellite_options(config_dir=None, *, method_override=None):
     saved_method = None
     saved_key = ''
     try:
@@ -68,7 +68,12 @@ def satellite_options(config_dir=None):
     except (OSError, ValueError, TypeError):
         pass
     env_key = os.environ.get(GOOGLE_TILE_KEY, '').strip()
-    method = saved_method if saved_method is not None else ('tile_api' if env_key else 'xyz')
+    if method_override is not None:
+        if method_override not in SATELLITE_PROVIDERS:
+            raise ValueError(f'Unknown satellite provider {method_override!r}.')
+        method = method_override
+    else:
+        method = saved_method if saved_method is not None else ('tile_api' if env_key else 'xyz')
     return {
         'method': method,
         'api_key': env_key or saved_key,

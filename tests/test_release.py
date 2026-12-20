@@ -31,6 +31,9 @@ def make_fake_repo(root, kernel_ext='.so'):
     (root / 'pyproject.toml').write_text('[project]\nname = "yale"\nversion = "1.2.3"\n', encoding='utf-8')
     for filename in ('pixi.toml', 'pixi.lock', 'settings.yaml', 'README.md', 'install.sh'):
         (root / filename).write_text(f'{filename}\n', encoding='utf-8')
+    (root / 'examples').mkdir()
+    (root / 'examples' / 'add_to_qgis.py').write_text('# qgis\n', encoding='utf-8')
+    (root / 'examples' / 'sinkholes_layer_style.qml').write_text('<qgis/>\n', encoding='utf-8')
     (root / 'rust_src').mkdir()
     (root / 'rust_src' / 'point_scan.rs').write_text('fn main() {}\n', encoding='utf-8')
     (root / 'tests').mkdir()
@@ -165,8 +168,8 @@ class ReleaseScriptTests(unittest.TestCase):
             # Simulate user state and an upgrade with modified source files.
             (install_dir / '.pixi').mkdir()
             (install_dir / '.pixi' / 'sentinel').write_text('keep-pixi', encoding='utf-8')
-            (install_dir / 'downloads').mkdir()
-            (install_dir / 'downloads' / 'tile.laz').write_text('keep-tile', encoding='utf-8')
+            (install_dir / 'default_project').mkdir()
+            (install_dir / 'default_project' / 'tile.laz').write_text('keep-tile', encoding='utf-8')
             (install_dir / 'settings.yaml').write_text('point_size_px: 9\n', encoding='utf-8')
             (source / 'src' / 'yale' / 'cli.py').write_text('def main(): return 42\n', encoding='utf-8')
 
@@ -180,6 +183,6 @@ class ReleaseScriptTests(unittest.TestCase):
             )
             self.assertEqual(upgrade.returncode, 0, upgrade.stderr)
             self.assertEqual((install_dir / '.pixi' / 'sentinel').read_text(encoding='utf-8'), 'keep-pixi')
-            self.assertEqual((install_dir / 'downloads' / 'tile.laz').read_text(encoding='utf-8'), 'keep-tile')
+            self.assertEqual((install_dir / 'default_project' / 'tile.laz').read_text(encoding='utf-8'), 'keep-tile')
             self.assertEqual((install_dir / 'settings.yaml').read_text(encoding='utf-8'), 'point_size_px: 9\n')
             self.assertIn('return 42', (install_dir / 'src' / 'yale' / 'cli.py').read_text(encoding='utf-8'))

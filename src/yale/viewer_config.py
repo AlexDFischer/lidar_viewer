@@ -1,6 +1,7 @@
 """Pydantic settings schema and YAML configuration helpers (no Qt or PDAL imports)."""
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -46,6 +47,16 @@ SinkholeColormap = Literal[
 SINKHOLE_RASTERIZE_METHODS = ('1x1', '1x1+adj4', 'circle_sqrt2')
 SinkholeRasterizeMethod = Literal['1x1', '1x1+adj4', 'circle_sqrt2']
 CenterPickBackend = Literal['auto', 'python']
+PointCloudDownloadMethod = Literal['usgs-public', 'usgs-requester-pays']
+SatelliteDownloadMethod = Literal['xyz', 'tile_api']
+
+DOWNLOAD_DEFAULTS = {
+    'point_cloud_method': 'usgs-public',
+    'aws_monthly_usd_limit': 1.0,
+    'aws_monthly_gib_limit': 5.0,
+    'aws_usd_per_gib': 0.10,
+    'satellite_method': 'xyz',
+}
 
 SINKHOLE_DEFAULTS = {
     'resolution': 1.0,
@@ -69,10 +80,10 @@ PROJECT_EXAMPLE_FILES = (
 
 QGIS_DEFAULTS = {
     'project_file': None,
-    'script': None,
+    'script': 'examples/add_to_qgis.py',
     'hillshades_group': 'hillshades',
     'sinkholes_group': 'sinkholes',
-    'sinkholes_style_file': None,
+    'sinkholes_style_file': 'examples/sinkholes_layer_style.qml',
     'python_path': None,
 }
 
@@ -146,11 +157,11 @@ class QgisSettings(BaseModel):
         json_schema_extra={'widget': 'file', 'filter': 'QGIS projects (*.qgz *.qgs);;All files (*)'},
     )
     script: str | None = Field(
-        default=None,
+        default='examples/add_to_qgis.py',
         title='QGIS integration script',
         description=(
-            'Optional Python script for adding layers to QGIS. Leave empty to use YALE\'s '
-            'bundled examples/add_to_qgis.py, or point to your own customized copy.'
+            'Python script for adding layers to QGIS. Defaults to YALE\'s bundled '
+            'examples/add_to_qgis.py; point to your own copy to customize.'
         ),
         json_schema_extra={'widget': 'file', 'filter': 'Python scripts (*.py);;All files (*)'},
     )
@@ -165,11 +176,11 @@ class QgisSettings(BaseModel):
         description='Layer group name in QGIS for exported sinkhole GeoJSON layers.',
     )
     sinkholes_style_file: str | None = Field(
-        default=None,
+        default='examples/sinkholes_layer_style.qml',
         title='QGIS sinkholes style file',
         description=(
-            'Optional .qml style file for exported sinkhole layers. Leave empty (null) to use '
-            'YALE\'s bundled style, or select a custom .qml file.'
+            'QML style file for exported sinkhole layers. Defaults to YALE\'s bundled '
+            'examples/sinkholes_layer_style.qml; set to "" to disable styling or select a custom .qml file.'
         ),
         json_schema_extra={
             'widget': 'file',
@@ -273,6 +284,82 @@ class KeyBindingsSettings(BaseModel):
         if not isinstance(value, str) or not value.strip():
             raise ValueError('must be a quoted shortcut string')
         return value
+
+
+class DownloadSettings(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    point_cloud_method: PointCloudDownloadMethod = Field(
+        default='usgs-public',
+        title='Point cloud download method',
+        description=(
+            'Provider for USGS LiDAR point cloud downloads: free USGS National Map '
+            'or AWS S3 Requester Pays.'
+        ),
+        json_schema_extra={
+            'choice_labels': {
+                'usgs-public': 'USGS National Map (free)',
+                'usgs-requester-pays': 'USGS S3 (Requester Pays)',
+            },
+        },
+    )
+    aws_monthly_usd_limit: float = Field(
+        default=1.0,
+        ge=0.001,
+        le=10000.0,
+        title='AWS monthly estimated dollar limit ($)',
+        description='Monthly estimated USD cap enforced by YALE\'s local AWS usage ledger.',
+        json_schema_extra={'step': 0.5, 'decimals': 3},
+    )
+    aws_monthly_gib_limit: float = Field(
+        default=5.0,
+        ge=0.001,
+        le=100000.0,
+        title='AWS monthly transfer limit (GiB)',
+        description='Monthly data transfer cap (GiB) enforced by YALE\'s local AWS usage ledger.',
+        json_schema_extra={'step': 1.0, 'decimals': 3},
+    )
+    aws_usd_per_gib: float = Field(
+        default=0.10,
+        ge=0.01,
+        le=100.0,
+        title='AWS estimated transfer rate ($/GiB)',
+        description=(
+            'Estimated S3 egress rate ($/GiB) used by YALE\'s local AWS usage ledger. '
+            'See https://registry.opendata.aws/usgs-lidar/ (us-west-2) and '
+            'https://aws.amazon.com/s3/pricing/ for current pricing.'
+        ),
+        json_schema_extra={'step': 0.01, 'decimals': 3},
+    )
+    satellite_method: SatelliteDownloadMethod = Field(
+        default='xyz',
+        title='Google Maps satellite download method',
+        description=(
+            'Provider for Google Maps satellite imagery: free XYZ tiles (no key) '
+            'or paid Google Map Tiles API (requires API key).'
+        ),
+        json_schema_extra={
+            'choice_labels': {
+                'xyz': 'Google Maps XYZ (free, no key)',
+                'tile_api': 'Google Map Tiles API (paid, API key)',
+            },
+        },
+    )
+
+    @field_validator('aws_monthly_usd_limit', mode='before')
+    @classmethod
+    def _validate_monthly_usd(cls, value: Any) -> float:
+        return _check_finite_number(value, ge=0.001, le=10000.0)
+
+    @field_validator('aws_monthly_gib_limit', mode='before')
+    @classmethod
+    def _validate_monthly_gib(cls, value: Any) -> float:
+        return _check_finite_number(value, ge=0.001, le=100000.0)
+
+    @field_validator('aws_usd_per_gib', mode='before')
+    @classmethod
+    def _validate_usd_per_gib(cls, value: Any) -> float:
+        return _check_finite_number(value, ge=0.01, le=100.0)
 
 
 class TriangulationSettings(BaseModel):
@@ -459,7 +546,7 @@ class YaleSettings(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
     default_folder: Annotated[str, SettingGroup('Folders')] = Field(
-        default='downloads/',
+        default='default_project/',
         title='Startup project folder',
         description=(
             'Default project folder opened at startup. Relative paths resolve from the '
@@ -487,10 +574,10 @@ class YaleSettings(BaseModel):
         json_schema_extra={'widget': 'dir'},
     )
     sinkholes_folder: Annotated[str | None, SettingGroup('Folders')] = Field(
-        default=None,
+        default='sinkholes/',
         title='Sinkholes GeoJSON export folder',
         description=(
-            'Optional directory where YALE exports extracted sinkhole points as GeoJSON '
+            'Directory where YALE exports extracted sinkhole points as GeoJSON '
             '(<tile>.geojson). Relative paths resolve from the settings.yaml directory. '
             'Leave empty to disable.'
         ),
@@ -536,6 +623,11 @@ class YaleSettings(BaseModel):
             'to a cached tile\'s center before its image is evicted from memory.'
         ),
         json_schema_extra={'step': 1.0, 'decimals': 1},
+    )
+    downloads: Annotated[DownloadSettings, SettingGroup('Downloads')] = Field(
+        default_factory=DownloadSettings,
+        title='Downloads',
+        description='Point cloud and Google Maps satellite download providers and AWS limits.',
     )
     triangulation: Annotated[TriangulationSettings, SettingGroup('Triangulation')] = Field(
         default_factory=TriangulationSettings,
@@ -781,6 +873,16 @@ def _source_label(source):
     return source.name if isinstance(source, Path) else str(source)
 
 
+def global_settings_header() -> str:
+    return (
+        '# Global YALE settings overrides.\n'
+        '#\n'
+        '# All default values live in yale.viewer_config.YaleSettings.\n'
+        '# Add any keys here to override the defaults globally, or use the Settings\n'
+        '# dialog in the viewer.\n'
+    )
+
+
 def folder_settings_template(global_settings_path):
     return (
         '# Project-specific YALE settings for this folder.\n'
@@ -852,13 +954,28 @@ def write_settings(path, data: dict[str, Any], *, header_comment: str | None = N
     return path
 
 
+def diff_settings(values: dict[str, Any], defaults: dict[str, Any]) -> dict[str, Any]:
+    """Return a minimal nested mapping containing only entries in values that differ from defaults."""
+    diff: dict[str, Any] = {}
+    for key, value in values.items():
+        if key not in defaults:
+            diff[key] = copy.deepcopy(value)
+        elif isinstance(value, dict) and isinstance(defaults[key], dict):
+            sub_diff = diff_settings(value, defaults[key])
+            if sub_diff:
+                diff[key] = sub_diff
+        elif (type(value) is bool) != (type(defaults[key]) is bool) or value != defaults[key]:
+            diff[key] = copy.deepcopy(value)
+    return diff
+
+
 def merge_settings(base, override):
-    merged = dict(base)
+    merged = copy.deepcopy(base)
     for key, value in override.items():
         if isinstance(merged.get(key), dict) and isinstance(value, dict):
             merged[key] = merge_settings(merged[key], value)
         else:
-            merged[key] = value
+            merged[key] = copy.deepcopy(value)
     return merged
 
 
@@ -878,7 +995,7 @@ def load_folder_settings(global_path, folder=None, *, global_content=None):
 
 
 def default_folder(content, path):
-    value = content.get('default_folder', 'downloads/')
+    value = content.get('default_folder', 'default_project/')
     try:
         validated = YaleSettings.model_validate({'default_folder': value}).default_folder
     except ValidationError as error:
@@ -909,6 +1026,8 @@ def hillshade_folder(content, path):
 
 
 def sinkholes_folder(content, path):
+    if 'sinkholes_folder' not in content:
+        return (Path(path).resolve().parent / 'sinkholes').resolve()
     return _optional_folder(content, path, 'sinkholes_folder')
 
 
@@ -925,15 +1044,30 @@ def qgis_settings(content, path):
         raise ValueError(f'{label}: qgis: {format_validation_error(error)}') from error
     result = model.model_dump()
     base_dir = Path(path).resolve().parent
+    repo_root = Path(__file__).resolve().parents[2]
 
-    for key in ('project_file', 'script'):
-        value = result[key]
-        if value is not None:
-            result[key] = str((base_dir / Path(value).expanduser()).resolve())
+    def _resolve_qgis_path(key, value):
+        expanded = Path(value).expanduser()
+        if expanded.is_absolute():
+            return str(expanded.resolve())
+        if key not in values:
+            return str((repo_root / expanded).resolve())
+        candidate = (base_dir / expanded).resolve()
+        if not candidate.exists():
+            bundled = (repo_root / expanded).resolve()
+            if bundled.exists():
+                return str(bundled)
+        return str(candidate)
+
+    if result['project_file'] is not None:
+        result['project_file'] = str((base_dir / Path(result['project_file']).expanduser()).resolve())
+
+    if result['script'] is not None:
+        result['script'] = _resolve_qgis_path('script', result['script'])
 
     style = result['sinkholes_style_file']
     if style is not None and style.strip():
-        result['sinkholes_style_file'] = str((base_dir / Path(style).expanduser()).resolve())
+        result['sinkholes_style_file'] = _resolve_qgis_path('sinkholes_style_file', style)
 
     py_path = result['python_path']
     if py_path is not None:
@@ -987,6 +1121,18 @@ def mesh_settings(content, source):
         return TriangulationSettings.model_validate(values).model_dump()
     except ValidationError as error:
         raise ValueError(f'{source}: triangulation: {format_validation_error(error)}') from error
+
+
+def download_settings(content, source):
+    values = content.get('downloads', {})
+    if values is None:
+        values = {}
+    if not isinstance(values, dict):
+        raise ValueError(f'{source}: downloads must contain only {", ".join(DOWNLOAD_DEFAULTS)}.')
+    try:
+        return DownloadSettings.model_validate(values).model_dump()
+    except ValidationError as error:
+        raise ValueError(f'{source}: downloads: {format_validation_error(error)}') from error
 
 
 def sinkhole_settings(content, source):

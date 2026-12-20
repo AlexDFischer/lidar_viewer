@@ -102,7 +102,7 @@ class UsageLedger:
                 object_key TEXT PRIMARY KEY, filename TEXT NOT NULL, size INTEGER NOT NULL, etag TEXT NOT NULL);
             ''')
             db.execute('INSERT OR IGNORE INTO settings VALUES (1, ?)', (json.dumps({
-                'monthly_usd': 1.0, 'monthly_gib': 5.0, 'usd_per_gib': .12,
+                'monthly_usd': 1.0, 'monthly_gib': 5.0, 'usd_per_gib': .10,
                 'list_per_1000': .005, 'get_per_1000': .0004}),))
     @contextmanager
     def db(self):

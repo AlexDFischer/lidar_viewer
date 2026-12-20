@@ -7,7 +7,7 @@ import re
 CLASSES = {
     0: ('Never classified', '#a2afb8'),
     1: ('Unclassified', '#c4ced8'),
-    2: ('Ground', '#d7b97b'),
+    2: ('Ground', '#785100'),
     3: ('Low vegetation', '#a3d891'),
     4: ('Medium vegetation', '#66ca82'),
     5: ('High vegetation', '#218f6a'),

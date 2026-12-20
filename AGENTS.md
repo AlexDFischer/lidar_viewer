@@ -46,7 +46,7 @@ downloads.
 ## Data flow and invariants
 
 1. **Open.** Startup catalogs `LAS` / `LAZ` files from the active source
-   folders (`downloads/` by default, resolved relative to this repository
+   folders (`default_project/` by default, resolved relative to this repository
    root) and opens the largest compatible CRS group. A CLI file path
    opens that file explicitly. Multi-select uses a worker to read headers
    and CRS metadata before decoding points. The first readable compatible
@@ -57,7 +57,7 @@ downloads.
    cache of 16-byte GPU-ready vertices, then orders a second copy by XY
    grid block. It sends JSON lines with progress or a result to Qt's
    `TileLoader`. Keep preparation and source-record reads outside the Qt
-   event loop. The default cache is `downloads/.cache/full-resolution/`.
+   event loop. The default cache is `default_project/.cache/full-resolution/`.
    Cache keys identify the resolved source path, size, modification
    time, and schema version.
 3. **Draw.** `YaleViewport` uploads a tile's spatially ordered

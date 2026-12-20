@@ -116,6 +116,134 @@ def search_bounds(lon, lat, distance_km):
     return [(west, south, east, north)]
 
 
+def parse_wgs84_point(text):
+    """Parse a WGS 84 coordinate string 'lat, lon' or 'lat lon' into (lon, lat)."""
+    cleaned = text.strip()
+    if ',' in cleaned:
+        parts = [part.strip() for part in cleaned.split(',')]
+    else:
+        parts = cleaned.split()
+    if len(parts) != 2 or any(not part for part in parts):
+        raise ValueError(f'Invalid WGS 84 coordinate {text!r}: enter latitude, longitude.')
+    try:
+        lat, lon = (float(part.removesuffix('°').strip()) for part in parts)
+    except ValueError:
+        raise ValueError(f'Invalid WGS 84 coordinate {text!r}: enter latitude, longitude.') from None
+    if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ValueError(f'Invalid WGS 84 coordinate {text!r}: latitude must be within ±90° and longitude within ±180°.')
+    return lon, lat
+
+
+def _point_on_segment(px, py, ax, ay, bx, by, eps=1e-12):
+    cross = (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+    if abs(cross) > eps:
+        return False
+    return min(ax, bx) - eps <= px <= max(ax, bx) + eps and min(ay, by) - eps <= py <= max(ay, by) + eps
+
+
+def _segments_intersect(a, b, c, d, eps=1e-12):
+    ax, ay = a
+    bx, by = b
+    cx, cy = c
+    dx, dy = d
+
+    def orient(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    o1 = orient(a, b, c)
+    o2 = orient(a, b, d)
+    o3 = orient(c, d, a)
+    o4 = orient(c, d, b)
+    if (o1 > eps and o2 < -eps or o1 < -eps and o2 > eps) and (o3 > eps and o4 < -eps or o3 < -eps and o4 > eps):
+        return True
+    return (
+        _point_on_segment(cx, cy, ax, ay, bx, by, eps)
+        or _point_on_segment(dx, dy, ax, ay, bx, by, eps)
+        or _point_on_segment(ax, ay, cx, cy, dx, dy, eps)
+        or _point_on_segment(bx, by, cx, cy, dx, dy, eps)
+    )
+
+
+def point_in_polygon(lon, lat, polygon):
+    """Return True if (lon, lat) is inside or on the boundary of polygon [(lon, lat), ...]."""
+    inside = False
+    count = len(polygon)
+    for i in range(count):
+        ax, ay = polygon[i]
+        bx, by = polygon[(i + 1) % count]
+        if _point_on_segment(lon, lat, ax, ay, bx, by):
+            return True
+        if (ay > lat) != (by > lat):
+            x_cross = ax + (lat - ay) * (bx - ax) / (by - ay)
+            if lon < x_cross:
+                inside = not inside
+    return inside
+
+
+def rect_intersects_polygon(bounds, polygon):
+    """Return True if axis-aligned WGS 84 box (west, south, east, north) intersects polygon."""
+    west, south, east, north = bounds
+    poly_lons = [pt[0] for pt in polygon]
+    poly_lats = [pt[1] for pt in polygon]
+    if east < min(poly_lons) or west > max(poly_lons) or north < min(poly_lats) or south > max(poly_lats):
+        return False
+    for px, py in polygon:
+        if west <= px <= east and south <= py <= north:
+            return True
+    corners = ((west, south), (east, south), (east, north), (west, north))
+    for cx, cy in corners:
+        if point_in_polygon(cx, cy, polygon):
+            return True
+    rect_edges = tuple((corners[i], corners[(i + 1) % 4]) for i in range(4))
+    count = len(polygon)
+    for i in range(count):
+        edge_a = polygon[i]
+        edge_b = polygon[(i + 1) % count]
+        for rect_a, rect_b in rect_edges:
+            if _segments_intersect(edge_a, edge_b, rect_a, rect_b):
+                return True
+    return False
+
+
+def _ensure_min_box_span(west, south, east, north, min_deg=0.0004):
+    if east - west < min_deg:
+        mid = 0.5 * (west + east)
+        west = max(-180.0, mid - 0.5 * min_deg)
+        east = min(180.0, mid + 0.5 * min_deg)
+    if north - south < min_deg:
+        mid = 0.5 * (south + north)
+        south = max(-90.0, mid - 0.5 * min_deg)
+        north = min(90.0, mid + 0.5 * min_deg)
+    return west, south, east, north
+
+
+def query_bounds_for_points(points, radius_km=None):
+    """Compute TNMAccess query bounding box(es) for 1 point, 2-point rectangle, or 3+ point polygon."""
+    if not points:
+        raise ValueError('Provide at least one WGS 84 point.')
+    if len(points) == 1:
+        lon, lat = points[0]
+        distance = 0.02 if radius_km is None else radius_km
+        if not (math.isfinite(distance) and distance > 0):
+            raise ValueError('Radius must be a positive finite number.')
+        return search_bounds(lon, lat, distance)
+    if radius_km is not None:
+        raise ValueError('--radius-km can only be used with a single point.')
+    lons = [pt[0] for pt in points]
+    lats = [pt[1] for pt in points]
+    return [_ensure_min_box_span(min(lons), min(lats), max(lons), max(lats))]
+
+
+def filter_tiles_for_points(tiles, points, radius_km=None):
+    """Filter DownloadTile results to match 1-point, 2-point rectangle, or 3+ point polygon."""
+    if len(points) == 1 and radius_km is None:
+        lon, lat = points[0]
+        return [tile for tile in tiles if tile.bounds is None or contains_wgs84(tile.bounds, lon, lat)]
+    if len(points) >= 3:
+        return [tile for tile in tiles if tile.bounds is None or rect_intersects_polygon(tile.bounds, points)]
+    return list(tiles)
+
+
 def contains_wgs84(bounds, lon, lat):
     west, south, east, north = bounds
     inside_lon = west <= lon <= east if west <= east else lon >= west or lon <= east

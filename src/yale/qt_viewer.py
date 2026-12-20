@@ -75,10 +75,10 @@ from yale.sinkholes import build_dem_mesh, cached_dem, dem_path, load_dem_data
 from yale.tile_scene import ScenePicker, TileBounds, tile_contains_xy, tile_extents, tile_matrix
 from yale.triangulation import available_cores, cached_mesh, mesh_path
 from yale.viewer_config import (
-    KeyBindingsSettings, center_pick_backend, default_folder, dem_folder, ensure_folder_settings,
-    folder_cache, hillshade_folder, load_folder_settings, mesh_settings, qgis_settings,
-    read_settings, satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
-    sinkholes_folder,
+    KeyBindingsSettings, center_pick_backend, default_folder, dem_folder, download_settings,
+    ensure_folder_settings, folder_cache, hillshade_folder, load_folder_settings, mesh_settings,
+    qgis_settings, read_settings, satellite_cache_tile_distances, sidebar_sections,
+    sinkhole_settings, sinkholes_folder,
 )
 
 
@@ -133,6 +133,7 @@ class ViewerSettings:
         if type(self.point_size) is not int or not 1 <= self.point_size <= self.MAX_POINT_SIZE:
             raise ValueError(f'{label}: point_size_px must be an integer from 1 to {self.MAX_POINT_SIZE}.')
         self.sidebar_sections = sidebar_sections(content, label)
+        self.download_settings = download_settings(content, label)
         self.mesh_settings = mesh_settings(content, label)
         self.sinkhole_settings = sinkhole_settings(content, label)
         self.satellite_cache_tile_distances = satellite_cache_tile_distances(content, label)
@@ -378,161 +379,6 @@ class AwsCredentialsPanel(QWidget):
                 self.browser.kill()
                 self.browser.waitForFinished(500)
 
-class DownloadOptionsDialog(QDialog):
-    def __init__(self, window):
-        super().__init__(window)
-        self.window = window
-        self.setWindowTitle('Point cloud download options')
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setMinimumWidth(520)
-        layout = QVBoxLayout(self)
-        form = QFormLayout()
-        layout.addLayout(form)
-        self.method = QComboBox()
-        for key, provider in PROVIDERS.items():
-            self.method.addItem(provider.label, key)
-        self.method.setCurrentIndex(self.method.findData(window.download_provider))
-        form.addRow('Download method', self.method)
-        self.paid = QWidget()
-        paid_layout = QVBoxLayout(self.paid)
-        self.credentials = AwsCredentialsPanel(self.paid)
-        paid_layout.addWidget(self.credentials)
-        self.usage = QLabel()
-        self.usage.setWordWrap(True)
-        paid_layout.addWidget(self.usage)
-        fields = QFormLayout()
-        paid_layout.addLayout(fields)
-        self.limits = {}
-        for key, label, minimum, maximum, decimals in (
-            ('monthly_usd', 'Monthly estimated dollar limit', .001, 10000, 3),
-            ('monthly_gib', 'Monthly transfer limit (GiB)', .001, 100000, 3),
-            ('usd_per_gib', 'Estimated transfer rate ($/GiB)', .01, 100, 3),
-        ):
-            field = QDoubleSpinBox()
-            field.setDecimals(decimals)
-            field.setRange(minimum, maximum)
-            fields.addRow(label, field)
-            self.limits[key] = field
-        layout.addWidget(self.paid)
-        self.error = QLabel()
-        self.error.setWordWrap(True)
-        layout.addWidget(self.error)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.save)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        self.method.currentIndexChanged.connect(self.update_method)
-        self.update_method()
-
-    def update_method(self):
-        paid = self.method.currentData() == PAID_PROVIDER
-        self.paid.setVisible(paid)
-        self.error.clear()
-        if paid:
-            try:
-                usage = paid_ledger().summary()
-                for key, field in self.limits.items():
-                    field.setValue(usage['settings'][key])
-                self.usage.setText(
-                    f'{usage["month"]} usage · ${usage["estimate_usd"]:,.4f} estimated · '
-                    f'{usage["budgeted_bytes"] / 1024**3:,.3f} GiB reserved · {usage["requests"]:,} requests. '
-                    'Limits apply to YALE’s ledger.')
-            except (OSError, sqlite3.Error):
-                self.error.setText('Could not read the local AWS usage ledger.')
-        self.adjustSize()
-
-    def save(self):
-        method = self.method.currentData()
-        try:
-            if method == PAID_PROVIDER:
-                paid_ledger().configure({key: field.value() for key, field in self.limits.items()})
-            save_download_method(method)
-        except (OSError, ValueError, sqlite3.Error) as error:
-            self.error.setText(f'Could not save download options. {error}')
-            return
-        self.window.set_download_provider(method)
-        self.accept()
-
-    def done(self, result):
-        self.credentials.stop()
-        super().done(result)
-
-
-class SatelliteOptionsDialog(QDialog):
-    def __init__(self, window):
-        super().__init__(window)
-        self.window = window
-        self.setWindowTitle('Google Maps satellite view download options')
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setMinimumWidth(520)
-        options = satellite_options()
-        self.env_key = options['env_key']
-        layout = QVBoxLayout(self)
-        form = QFormLayout()
-        layout.addLayout(form)
-        self.method = QComboBox()
-        for key, label in SATELLITE_PROVIDERS.items():
-            self.method.addItem(label, key)
-        self.method.setCurrentIndex(self.method.findData(options['method']))
-        form.addRow('Download method', self.method)
-        self.paid = QWidget()
-        paid_layout = QVBoxLayout(self.paid)
-        note = QLabel(
-            'Uses the Google Map Tiles API (tile.googleapis.com). Requests may count toward '
-            'Google Cloud billing. Saved keys are stored in your local YALE config directory.'
-        )
-        note.setWordWrap(True)
-        paid_layout.addWidget(note)
-        if self.env_key:
-            env_note = QLabel(f'{GOOGLE_TILE_KEY} is set in the environment and takes precedence over a saved key.')
-            env_note.setWordWrap(True)
-            paid_layout.addWidget(env_note)
-        fields = QFormLayout()
-        paid_layout.addLayout(fields)
-        self.api_key = QLineEdit(options['saved_key'])
-        self.api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.api_key.setPlaceholderText('Paste Google Map Tiles API key')
-        fields.addRow('API key', self.api_key)
-        self.show_key = QCheckBox('Show API key')
-        self.show_key.toggled.connect(self.toggle_key_visibility)
-        fields.addRow('', self.show_key)
-        layout.addWidget(self.paid)
-        self.error = QLabel()
-        self.error.setWordWrap(True)
-        layout.addWidget(self.error)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.save)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        self.method.currentIndexChanged.connect(self.update_method)
-        self.update_method()
-
-    def toggle_key_visibility(self, visible):
-        mode = QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password
-        self.api_key.setEchoMode(mode)
-
-    def update_method(self):
-        paid = self.method.currentData() == 'tile_api'
-        self.paid.setVisible(paid)
-        self.error.clear()
-        self.adjustSize()
-
-    def save(self):
-        method = self.method.currentData()
-        key = self.api_key.text().strip()
-        if method == 'tile_api' and not key and not self.env_key:
-            self.error.setText(f'Enter a Google Map Tiles API key or set {GOOGLE_TILE_KEY}.')
-            return
-        try:
-            save_satellite_options(method, key)
-        except (OSError, ValueError) as error:
-            self.error.setText(f'Could not save satellite options. {error}')
-            return
-        if self.window.satellite is not None:
-            self.window.satellite.reload_options()
-        self.accept()
-
-
 def paid_cost_text(tiles):
     sizes = [tile['size'] for tile in tiles]
     estimate = paid_estimate(tiles)
@@ -576,7 +422,7 @@ class DownloadDialog(QDialog):
         layout.addLayout(form)
         self.method_label = QLabel()
         options = QPushButton('Options…')
-        options.clicked.connect(window.choose_download_options)
+        options.clicked.connect(lambda: window.choose_settings(initial_group='Downloads'))
         method_row = QHBoxLayout()
         method_row.addWidget(self.method_label, 1)
         method_row.addWidget(options)
@@ -1036,7 +882,7 @@ class NavigationDownloads:
         self.remote_lookup_coords(*lonlat, 'Looking for a tile at the camera location…')
 
     def remote_lookup_coords(self, lon, lat, status):
-        self.query = search_bounds(lon, lat, .005)
+        self.query = search_bounds(lon, lat, .02)
         self.provider = self.window.download_provider
         self.phase = 'search'
         self.window.statusBar().showMessage(status)
@@ -1398,11 +1244,12 @@ class SatelliteOverlay(QObject):
         return (plan.zoom, plan.x, plan.y, plan.columns, plan.rows)
 
     def build_client(self):
-        options = satellite_options()
+        method = self.window.viewport.keys.download_settings['satellite_method']
+        options = satellite_options(method_override=method)
         if options['method'] == 'tile_api':
             if not options['api_key']:
                 self.window.statusBar().showMessage(
-                    'Add a Google Maps API key in File → Google Maps satellite view download options…', 7000)
+                    'Add a Google Maps API key in File → Settings… (Downloads)', 7000)
                 return None
             return GoogleSatellite(options['api_key'], decode_satellite_tile)
         return GoogleXYZ(decode_satellite_tile)
@@ -2828,10 +2675,8 @@ class YaleWindow(QMainWindow):
         self.sidebar = None
         self.toast = None
         self.download_dialog = None
-        self.download_options_dialog = None
-        self.satellite_options_dialog = None
         self.settings_dialog = None
-        self.download_provider = download_method()
+        self.download_provider = keys.download_settings['point_cloud_method']
         self.navigation_downloads = None
         self.satellite = None
         self.scene_crs = None
@@ -2890,8 +2735,6 @@ class YaleWindow(QMainWindow):
             file_menu.addAction(self.open_action)
             file_menu.addAction(self.open_folder_action)
             file_menu.addAction('&Download point clouds…', self.choose_download)
-            file_menu.addAction('Point cloud download options…', self.choose_download_options)
-            file_menu.addAction('Google Maps satellite view download options…', self.choose_satellite_options)
             file_menu.addSeparator()
             self.settings_action = file_menu.addAction('&Settings…', self.choose_settings)
             file_menu.addSeparator()
@@ -3084,6 +2927,7 @@ class YaleWindow(QMainWindow):
             self.orbit_action.setShortcut(keys.shortcuts['toggle_orbit'])
             self.jump_action.setShortcut(keys.shortcuts['jump_to_point'])
             self.sidebar.apply_settings(keys)
+        self.set_download_provider(keys.download_settings['point_cloud_method'])
         if self.satellite is not None:
             self.satellite.cache.max_tile_distances = keys.satellite_cache_tile_distances
             self.satellite.prune_cache()
@@ -3095,7 +2939,7 @@ class YaleWindow(QMainWindow):
             return self.directory
         return None
 
-    def choose_settings(self):
+    def choose_settings(self, _checked=False, *, initial_group=None):
         if self.settings_dialog is None:
             project_folder = self.active_project_folder()
             if project_folder is not None and (project_folder / 'settings.yaml').resolve() != SETTINGS_PATH.resolve():
@@ -3107,10 +2951,14 @@ class YaleWindow(QMainWindow):
                 SETTINGS_PATH,
                 project_folder=project_folder,
                 shortcut_validator=ViewerSettings.validate_shortcuts,
+                aws_credentials_factory=AwsCredentialsPanel,
+                initial_group=initial_group,
                 parent=self,
             )
             self.settings_dialog.settings_applied.connect(self.reload_settings)
             self.settings_dialog.finished.connect(self.settings_closed)
+        elif initial_group is not None:
+            self.settings_dialog.select_group(initial_group)
         self.settings_dialog.show()
         self.settings_dialog.raise_()
         self.settings_dialog.activateWindow()
@@ -3133,6 +2981,8 @@ class YaleWindow(QMainWindow):
         sinkhole_changed = new_keys.sinkhole_settings != old_keys.sinkhole_settings
 
         self.apply_settings(new_keys)
+        if self.satellite is not None:
+            self.satellite.reload_options()
 
         view = self.viewport
         if view.renderer is not None and (mesh_changed or sinkhole_changed or palette_changed):
@@ -3220,6 +3070,8 @@ class YaleWindow(QMainWindow):
             self.settings_dialog.close()
         self.viewport.clear_scene()
         self.apply_settings(new_keys)
+        if self.satellite is not None:
+            self.satellite.reload_options()
         self.sidebar.overview.set_tiles(self.viewport.tiles)
         self.sidebar.show_selection()
         self.clear_scene_readouts()
@@ -3243,36 +3095,15 @@ class YaleWindow(QMainWindow):
         self.download_dialog.raise_()
         self.download_dialog.activateWindow()
 
-    def choose_download_options(self):
-        if self.download_options_dialog is None:
-            self.download_options_dialog = DownloadOptionsDialog(self)
-            self.download_options_dialog.finished.connect(self.download_options_closed)
-        self.download_options_dialog.show()
-        self.download_options_dialog.raise_()
-        self.download_options_dialog.activateWindow()
-
-    def download_options_closed(self):
-        self.download_options_dialog = None
-
-    def choose_satellite_options(self):
-        if self.satellite_options_dialog is None:
-            self.satellite_options_dialog = SatelliteOptionsDialog(self)
-            self.satellite_options_dialog.finished.connect(self.satellite_options_closed)
-        self.satellite_options_dialog.show()
-        self.satellite_options_dialog.raise_()
-        self.satellite_options_dialog.activateWindow()
-
-    def satellite_options_closed(self):
-        self.satellite_options_dialog = None
-
     def set_download_provider(self, method):
         if method == self.download_provider:
             return
         self.download_provider = method
         if self.download_dialog is not None:
             self.download_dialog.set_method(method)
-        self.navigation_downloads.last_lookup = None
-        self.navigation_downloads.ignored.clear()
+        if self.navigation_downloads is not None:
+            self.navigation_downloads.last_lookup = None
+            self.navigation_downloads.ignored.clear()
 
     def open_files(self, paths):
         paths = list(dict.fromkeys(paths))
@@ -4360,8 +4191,8 @@ class YaleWindow(QMainWindow):
     def closeEvent(self, event):
         if self.satellite is not None:
             self.satellite.close()
-        if self.download_options_dialog is not None:
-            self.download_options_dialog.credentials.stop()
+        if self.settings_dialog is not None and self.settings_dialog._aws_credentials_panel is not None:
+            self.settings_dialog._aws_credentials_panel.stop()
         if self.navigation_downloads is not None:
             self.navigation_downloads.stop()
         if self.download_dialog is not None:

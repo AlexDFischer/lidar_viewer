@@ -9,9 +9,9 @@ from unittest.mock import patch
 from pydantic import BaseModel, Field
 
 from yale.viewer_config import (
-    SettingGroup, YaleSettings, delete_nested_value, get_nested_value, grouped_setting_fields,
-    iter_setting_fields, overridden_paths, parse_settings_model, read_settings, set_nested_value,
-    write_settings,
+    SettingGroup, YaleSettings, delete_nested_value, diff_settings, get_nested_value,
+    grouped_setting_fields, iter_setting_fields, overridden_paths, parse_settings_model,
+    read_settings, set_nested_value, write_settings,
 )
 
 
@@ -40,6 +40,7 @@ class SettingsModelTests(unittest.TestCase):
                 'Folders',
                 'QGIS Integration',
                 'Display & Navigation',
+                'Downloads',
                 'Triangulation',
                 'Sinkhole Extraction',
                 'Sidebar',
@@ -79,10 +80,30 @@ class SettingsModelTests(unittest.TestCase):
         delete_nested_value(overrides, 'sinkhole_extraction.resolution')
         self.assertNotIn('sinkhole_extraction', overrides)
 
+    def test_diff_settings_only_keeps_non_default_entries(self):
+        defaults = YaleSettings().model_dump()
+        self.assertEqual(diff_settings(defaults, defaults), {})
+
+        modified = YaleSettings.model_validate({
+            'point_size_px': 7,
+            'hillshade_folder': None,
+            'triangulation': {'max_edge_length': 5.0},
+            'class_colors': {**defaults['class_colors'], 2: '#112233'},
+        }).model_dump()
+        self.assertEqual(
+            diff_settings(modified, defaults),
+            {
+                'hillshade_folder': None,
+                'point_size_px': 7,
+                'triangulation': {'max_edge_length': 5.0},
+                'class_colors': {2: '#112233'},
+            },
+        )
+
     def test_parse_repo_settings_yaml(self):
         from yale.native_viewer import SETTINGS_PATH
         model = parse_settings_model(read_settings(SETTINGS_PATH), SETTINGS_PATH.name)
-        self.assertEqual(model.default_folder, 'downloads/')
+        self.assertEqual(model.default_folder, 'default_project/')
         self.assertGreaterEqual(model.point_size_px, 1)
 
 
@@ -131,19 +152,8 @@ class SettingsDialogTests(unittest.TestCase):
                 self.assertTrue(dialog.rows['point_size_px'].isVisibleTo(dialog))
                 self.assertFalse(dialog.rows['default_folder'].isVisibleTo(dialog))
 
-                # Starts in project scope when a separate project folder is open.
-                self.assertEqual(dialog.scope, 'project')
-                self.assertIn('Current Project Settings', dialog.scope_banner.text())
-                self.assertEqual(dialog.rows['point_size_px'].editor.get_value(), 9)
-                self.assertEqual(dialog.rows['triangulation.max_edge_length'].editor.get_value(), 5.0)
-                self.assertEqual(dialog.rows['point_size_px'].scope_badge.text(), 'Overridden in project')
-                self.assertEqual(dialog.rows['selection_radius_px'].scope_badge.text(), 'Using global setting')
-                self.assertTrue(dialog.rows['selection_radius_px'].scope_badge.isVisibleTo(dialog))
-                self.assertFalse(dialog.rows['default_folder'].editor.isEnabled())
-                self.assertFalse(dialog.rows['point_size_px'].override_warning.isVisibleTo(dialog))
-
-                # Switching to Global scope shows warning icon+text on overridden fields only.
-                dialog.set_scope('global')
+                # Starts in Global scope even when a separate project folder is open,
+                # showing warning icon+text on overridden fields only.
                 self.assertEqual(dialog.scope, 'global')
                 self.assertIn('Global Settings', dialog.scope_banner.text())
                 self.assertEqual(dialog.rows['point_size_px'].editor.get_value(), 3)
@@ -152,7 +162,21 @@ class SettingsDialogTests(unittest.TestCase):
                 self.assertTrue(dialog.select_group('Triangulation'))
                 self.assertTrue(dialog.rows['triangulation.max_edge_length'].override_warning.isVisibleTo(dialog))
 
+                # Switching to Project scope shows project overrides and reset-to-global controls.
+                dialog.set_scope('project')
+                self.assertEqual(dialog.scope, 'project')
+                self.assertIn('Current Project Settings', dialog.scope_banner.text())
+                self.assertTrue(dialog.select_group('Display & Navigation'))
+                self.assertEqual(dialog.rows['point_size_px'].editor.get_value(), 9)
+                self.assertEqual(dialog.rows['triangulation.max_edge_length'].editor.get_value(), 5.0)
+                self.assertEqual(dialog.rows['point_size_px'].scope_badge.text(), 'Overridden in project')
+                self.assertEqual(dialog.rows['selection_radius_px'].scope_badge.text(), 'Using global setting')
+                self.assertTrue(dialog.rows['selection_radius_px'].scope_badge.isVisibleTo(dialog))
+                self.assertFalse(dialog.rows['default_folder'].editor.isEnabled())
+                self.assertFalse(dialog.rows['point_size_px'].override_warning.isVisibleTo(dialog))
+
                 # Edit a global setting and a project override, then save.
+                dialog.set_scope('global')
                 dialog.rows['selection_radius_px'].editor.spin.setValue(14.0)
                 dialog.set_scope('project')
                 dialog.rows['sinkhole_extraction.resolution'].editor.spin.setValue(0.5)
@@ -165,10 +189,76 @@ class SettingsDialogTests(unittest.TestCase):
 
                 saved_global = read_settings(global_path)
                 saved_project = read_settings(project_path, allow_empty=True)
-                self.assertEqual(saved_global['selection_radius_px'], 14.0)
+                self.assertEqual(saved_global, {'selection_radius_px': 14.0})
                 self.assertNotIn('point_size_px', saved_project)
                 self.assertEqual(saved_project['triangulation']['max_edge_length'], 5.0)
                 self.assertEqual(saved_project['sinkhole_extraction']['resolution'], 0.5)
+            finally:
+                dialog.close()
+                app.processEvents()
+
+    def test_global_scope_non_default_badge_reset_and_minimal_yaml_dump(self):
+        from yale.qt_viewer import QApplication, ViewerSettings
+        from yale.settings_dialog import SettingsDialog
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            global_path = Path(tmp) / 'settings.yaml'
+            write_settings(global_path, {'triangulation': {'max_edge_length': 4.5}})
+
+            dialog = SettingsDialog(
+                global_path,
+                project_folder=None,
+                shortcut_validator=ViewerSettings.validate_shortcuts,
+            )
+            try:
+                self.assertEqual(dialog.scope, 'global')
+
+                # Pre-existing non-default setting shows bold badge and Reset to default button.
+                dialog.select_group('Triangulation')
+                max_edge_row = dialog.rows['triangulation.max_edge_length']
+                ratio_row = dialog.rows['triangulation.edge_spacing_ratio']
+                self.assertTrue(max_edge_row.scope_badge.isVisibleTo(dialog))
+                self.assertEqual(max_edge_row.scope_badge.text(), 'Modified from default')
+                self.assertIn('font-weight: bold', max_edge_row.scope_badge.styleSheet())
+                self.assertTrue(max_edge_row.reset_button.isVisibleTo(dialog))
+                self.assertEqual(max_edge_row.reset_button.text(), 'Reset to default')
+                self.assertFalse(ratio_row.scope_badge.isVisibleTo(dialog))
+                self.assertFalse(ratio_row.reset_button.isVisibleTo(dialog))
+
+                # Editing a default setting marks it non-default; reverting hides badge & button.
+                dialog.select_group('Display & Navigation')
+                ps_row = dialog.rows['point_size_px']
+                self.assertFalse(ps_row.scope_badge.isVisibleTo(dialog))
+                self.assertFalse(ps_row.reset_button.isVisibleTo(dialog))
+                ps_row.editor.spin.setValue(8)
+                self.assertTrue(ps_row.scope_badge.isVisibleTo(dialog))
+                self.assertEqual(ps_row.scope_badge.text(), 'Modified from default')
+                self.assertTrue(ps_row.reset_button.isVisibleTo(dialog))
+                self.assertEqual(ps_row.reset_button.text(), 'Reset to default')
+
+                # Save dumps only the two changed settings, not all defaults.
+                self.assertTrue(dialog.validate_and_save())
+                self.assertEqual(
+                    read_settings(global_path),
+                    {'point_size_px': 8, 'triangulation': {'max_edge_length': 4.5}},
+                )
+
+                # Manually reverting to default hides badge & button.
+                ps_row.editor.spin.setValue(3)
+                self.assertFalse(ps_row.scope_badge.isVisibleTo(dialog))
+                self.assertFalse(ps_row.reset_button.isVisibleTo(dialog))
+
+                # Clicking Reset to default resets the editor value and removes it from saved YAML.
+                dialog.select_group('Triangulation')
+                max_edge_row.reset_button.click()
+                self.assertEqual(max_edge_row.editor.get_value(), 2.0)
+                self.assertFalse(max_edge_row.scope_badge.isVisibleTo(dialog))
+                self.assertFalse(max_edge_row.reset_button.isVisibleTo(dialog))
+
+                self.assertTrue(dialog.validate_and_save())
+                self.assertEqual(read_settings(global_path), {})
+                self.assertIn('# Global YALE settings overrides.', global_path.read_text(encoding='utf-8'))
             finally:
                 dialog.close()
                 app.processEvents()
@@ -248,3 +338,125 @@ class SettingsDialogTests(unittest.TestCase):
                         window.settings_dialog.close()
                     window.close()
                     app.processEvents()
+
+    def test_downloads_group_embeds_aws_and_google_api_key_controls(self):
+        from yale.downloads import PAID_PROVIDER, paid_ledger
+        from yale.qt_viewer import AwsCredentialsPanel, QApplication, ViewerSettings
+        from yale.satellite import satellite_options
+        from yale.settings_dialog import SettingsDialog
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            xdg = root / 'xdg'
+            global_path = root / 'settings.yaml'
+            write_settings(global_path, {})
+
+            with patch.dict(os.environ, {'XDG_CONFIG_HOME': str(xdg)}, clear=False):
+                os.environ.pop('GOOGLE_MAPS_TILE_API_KEY', None)
+                dialog = SettingsDialog(
+                    global_path,
+                    shortcut_validator=ViewerSettings.validate_shortcuts,
+                    aws_credentials_factory=AwsCredentialsPanel,
+                    initial_group='Downloads',
+                )
+                try:
+                    self.assertEqual(dialog.current_group, 'Downloads')
+                    self.assertIsInstance(dialog._aws_credentials_panel, AwsCredentialsPanel)
+                    self.assertTrue(dialog._aws_section.isHidden())
+                    self.assertTrue(dialog._google_api_section.isHidden())
+
+                    # Switching to paid point cloud provider shows AWS panel + limits.
+                    pc_combo = dialog.rows['downloads.point_cloud_method'].editor.combo
+                    pc_combo.setCurrentIndex(pc_combo.findData(PAID_PROVIDER))
+                    self.assertFalse(dialog._aws_section.isHidden())
+                    rate_desc = dialog.rows['downloads.aws_usd_per_gib'].desc_label
+                    self.assertTrue(rate_desc.openExternalLinks())
+                    self.assertIn('<a href="https://registry.opendata.aws/usgs-lidar/">', rate_desc.text())
+                    self.assertIn('<a href="https://aws.amazon.com/s3/pricing/">', rate_desc.text())
+                    dialog.rows['downloads.aws_monthly_usd_limit'].editor.spin.setValue(2.5)
+                    dialog.rows['downloads.aws_monthly_gib_limit'].editor.spin.setValue(12.0)
+
+                    # Switching to Google Map Tiles API requires an API key.
+                    sat_combo = dialog.rows['downloads.satellite_method'].editor.combo
+                    sat_combo.setCurrentIndex(sat_combo.findData('tile_api'))
+                    self.assertFalse(dialog._google_api_section.isHidden())
+                    self.assertFalse(dialog.validate_and_save())
+                    self.assertIn('Google Map Tiles API key', dialog.error_label.text())
+
+                    # Providing the key succeeds, saves key to XDG config (not settings.yaml), and updates ledger.
+                    dialog._google_api_key_edit.setText('test-google-key')
+                    self.assertTrue(dialog.validate_and_save())
+
+                    saved_yaml = global_path.read_text(encoding='utf-8')
+                    self.assertNotIn('test-google-key', saved_yaml)
+                    saved_data = read_settings(global_path)
+                    self.assertEqual(saved_data['downloads']['point_cloud_method'], PAID_PROVIDER)
+                    self.assertEqual(saved_data['downloads']['satellite_method'], 'tile_api')
+                    self.assertEqual(saved_data['downloads']['aws_monthly_usd_limit'], 2.5)
+                    self.assertEqual(paid_ledger().settings()['monthly_usd'], 2.5)
+                    self.assertEqual(paid_ledger().settings()['monthly_gib'], 12.0)
+                    self.assertEqual(satellite_options(method_override='tile_api')['api_key'], 'test-google-key')
+                finally:
+                    dialog.close()
+                    app.processEvents()
+
+    def test_closing_with_unsaved_changes_prompts_confirmation(self):
+        from yale.qt_viewer import QApplication, ViewerSettings
+        from yale.settings_dialog import QMessageBox, SettingsDialog
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            global_path = Path(tmp) / 'settings.yaml'
+            write_settings(global_path, {})
+
+            dialog = SettingsDialog(
+                global_path,
+                shortcut_validator=ViewerSettings.validate_shortcuts,
+            )
+            try:
+                dialog.show()
+                app.processEvents()
+                self.assertFalse(dialog.has_unsaved_changes())
+
+                # Unsaved edit prompts on close; Cancel keeps dialog open.
+                dialog.rows['point_size_px'].editor.spin.setValue(9)
+                self.assertTrue(dialog.has_unsaved_changes())
+                with patch.object(
+                    QMessageBox, 'warning', return_value=QMessageBox.StandardButton.Cancel
+                ) as warn_mock:
+                    dialog.close()
+                    app.processEvents()
+                    self.assertEqual(warn_mock.call_count, 1)
+                    self.assertTrue(dialog.isVisible())
+
+                # Reverting the change back to saved value closes without prompting.
+                dialog.rows['point_size_px'].editor.spin.setValue(3)
+                self.assertFalse(dialog.has_unsaved_changes())
+                with patch.object(QMessageBox, 'warning') as warn_mock:
+                    dialog.close()
+                    app.processEvents()
+                    self.assertEqual(warn_mock.call_count, 0)
+                    self.assertFalse(dialog.isVisible())
+
+                # Re-open, apply a change, then close without prompting.
+                dialog.show()
+                app.processEvents()
+                dialog.rows['point_size_px'].editor.spin.setValue(7)
+                self.assertTrue(dialog.validate_and_save())
+                self.assertFalse(dialog.has_unsaved_changes())
+
+                # Make another unapplied edit and confirm Discard closes without saving it.
+                dialog.rows['point_size_px'].editor.spin.setValue(12)
+                self.assertTrue(dialog.has_unsaved_changes())
+                with patch.object(
+                    QMessageBox, 'warning', return_value=QMessageBox.StandardButton.Discard
+                ) as warn_mock:
+                    dialog.close()
+                    app.processEvents()
+                    self.assertEqual(warn_mock.call_count, 1)
+                    self.assertFalse(dialog.isVisible())
+                self.assertEqual(read_settings(global_path), {'point_size_px': 7})
+            finally:
+                dialog.done(0)
+                app.processEvents()

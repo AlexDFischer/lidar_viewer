@@ -213,3 +213,300 @@ class CliAwsLoginTests(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('usage: yale aws login', result.stdout)
+
+
+class CliDownloadPointCloudsTests(unittest.TestCase):
+    def test_parse_wgs84_point_handles_whitespace_and_rejects_invalid(self):
+        from yale.downloads import parse_wgs84_point
+
+        self.assertEqual(parse_wgs84_point('32.0446, -104.7239'), (-104.7239, 32.0446))
+        self.assertEqual(parse_wgs84_point('  32.0446  ,   -104.7239  '), (-104.7239, 32.0446))
+        self.assertEqual(parse_wgs84_point('  32.0446   -104.7239\t'), (-104.7239, 32.0446))
+        self.assertEqual(parse_wgs84_point('32.0446°, -104.7239°'), (-104.7239, 32.0446))
+        for bad in ('', '32.0446', '32.0, -104.0, 5.0', '91.0, 0.0', '0.0, 181.0', 'abc, def'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_wgs84_point(bad)
+
+    def test_rect_intersects_polygon_handles_concave_and_diagonal_shapes(self):
+        from yale.downloads import rect_intersects_polygon
+
+        # L-shaped concave polygon in (lon, lat):
+        # covers [0, 2] x [0, 2] except the upper-right [1, 2] x [1, 2] notch.
+        l_shape = [(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)]
+        self.assertTrue(rect_intersects_polygon((0.2, 0.2, 0.8, 0.8), l_shape))
+        self.assertTrue(rect_intersects_polygon((1.2, 0.2, 1.8, 0.8), l_shape))
+        # Tile strictly inside the concave notch does NOT intersect the polygon.
+        self.assertFalse(rect_intersects_polygon((1.1, 1.1, 1.9, 1.9), l_shape))
+        # Tile completely containing the polygon intersects.
+        self.assertTrue(rect_intersects_polygon((-1.0, -1.0, 3.0, 3.0), l_shape))
+        # Disjoint tile outside AABB.
+        self.assertFalse(rect_intersects_polygon((3.0, 3.0, 4.0, 4.0), l_shape))
+
+    def test_polygon_filter_and_dry_run_with_settings_and_overrides(self):
+        from yale.downloads import FREE_PROVIDER, PROVIDERS, DownloadTile
+
+        # Triangle covering bottom-left of [0, 2] x [0, 2]
+        tile_hit = DownloadTile('hit.laz', 'https://example.usgs.gov/hit.laz', 1024 * 1024, 'Hit',
+                                (0.0, 0.0, 0.5, 0.5))
+        tile_miss = DownloadTile('miss.laz', 'https://example.usgs.gov/miss.laz', 2 * 1024 * 1024, 'Miss',
+                                 (1.5, 1.5, 2.0, 2.0))
+
+        class FakePublic:
+            label = 'USGS National Map (free)'
+            downloaded = []
+
+            def search(self, bounds):
+                return [tile_hit, tile_miss], False
+
+            def download(self, tile, directory, progress):
+                self.downloaded.append((tile.name, directory))
+                return directory / tile.name
+
+        fake = FakePublic()
+        stdout, stderr = StringIO(), StringIO()
+        with TemporaryDirectory() as tmp:
+            settings_file = Path(tmp) / 'custom.yaml'
+            settings_file.write_text('downloads:\n  point_cloud_method: usgs-public\n', encoding='utf-8')
+            with (patch.dict(PROVIDERS, {FREE_PROVIDER: lambda: fake}),
+                  redirect_stdout(stdout), redirect_stderr(stderr)):
+                code = cli.main([
+                    'download-point-clouds',
+                    '--settings', str(settings_file),
+                    '--dry-run',
+                    '0.0, 0.0', '0.0, 2.0', '2.0, 0.0',
+                ])
+
+        self.assertEqual(code, 0, stderr.getvalue())
+        self.assertEqual(stdout.getvalue().strip(), 'hit.laz')
+        self.assertEqual(fake.downloaded, [])
+
+    def test_paid_download_requires_confirmation_and_respects_yes_and_settings(self):
+        from yale.downloads import PAID_PROVIDER, PROVIDERS, DownloadTile, paid_ledger
+
+        tile = DownloadTile('paid.laz', 'Projects/Test/LAZ/paid.laz', 2 * 1024**2, 'Paid',
+                            (-104.8, 32.0, -104.7, 32.1))
+
+        class FakePaid:
+            label = 'USGS S3 (Requester Pays)'
+
+            def __init__(self):
+                self.downloaded = []
+
+            def search(self, bounds):
+                return [tile], False
+
+            def download(self, tile_obj, directory, progress):
+                self.downloaded.append((tile_obj.name, directory))
+                return directory / tile_obj.name
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            xdg = root / 'xdg'
+            out_dir = root / 'out'
+            settings_file = root / 'settings.yaml'
+            settings_file.write_text(
+                'downloads:\n'
+                '  point_cloud_method: usgs-requester-pays\n'
+                '  aws_monthly_usd_limit: 3.5\n'
+                '  aws_monthly_gib_limit: 15.0\n'
+                '  aws_usd_per_gib: 0.10\n',
+                encoding='utf-8',
+            )
+
+            # Non-interactive without --yes fails without downloading.
+            fake = FakePaid()
+            stdout, stderr = StringIO(), StringIO()
+            with (patch.dict(os.environ, {'XDG_CONFIG_HOME': str(xdg)}, clear=False),
+                  patch.dict(PROVIDERS, {PAID_PROVIDER: lambda: fake}),
+                  patch.object(sys.stdin, 'isatty', return_value=False),
+                  redirect_stdout(stdout), redirect_stderr(stderr)):
+                code = cli.main([
+                    'download-point-clouds',
+                    '--settings', str(settings_file),
+                    '-o', str(out_dir),
+                    '32.05, -104.75',
+                ])
+                ledger_usd = paid_ledger().settings()['monthly_usd']
+
+            self.assertEqual(code, 1)
+            self.assertEqual(fake.downloaded, [])
+            self.assertIn('requires confirmation', stderr.getvalue())
+            self.assertEqual(ledger_usd, 3.5)
+
+            # With --yes, downloads to -o directory and prints output path.
+            fake2 = FakePaid()
+            stdout2, stderr2 = StringIO(), StringIO()
+            with (patch.dict(os.environ, {'XDG_CONFIG_HOME': str(xdg)}, clear=False),
+                  patch.dict(PROVIDERS, {PAID_PROVIDER: lambda: fake2}),
+                  redirect_stdout(stdout2), redirect_stderr(stderr2)):
+                code2 = cli.main([
+                    'download-point-clouds',
+                    '--settings', str(settings_file),
+                    '-o', str(out_dir),
+                    '--yes',
+                    '32.05, -104.75',
+                ])
+
+            self.assertEqual(code2, 0, stderr2.getvalue())
+            self.assertEqual(fake2.downloaded, [('paid.laz', out_dir.resolve())])
+            self.assertEqual(stdout2.getvalue().strip(), str(out_dir.resolve() / 'paid.laz'))
+
+    def test_download_point_clouds_does_not_import_native_viewer(self):
+        from yale.downloads import FREE_PROVIDER, PROVIDERS
+
+        class EmptyPublic:
+            label = 'USGS National Map (free)'
+
+            def search(self, bounds):
+                return [], False
+
+        saved_native = sys.modules.pop('yale.native_viewer', None)
+        try:
+            with (patch.dict(PROVIDERS, {FREE_PROVIDER: lambda: EmptyPublic()}),
+                  redirect_stdout(StringIO()), redirect_stderr(StringIO())):
+                code = cli.main(['download-point-clouds', '-m', FREE_PROVIDER, '32.05, -104.75'])
+            self.assertEqual(code, 0)
+            self.assertNotIn('yale.native_viewer', sys.modules)
+        finally:
+            if saved_native is not None:
+                sys.modules['yale.native_viewer'] = saved_native
+
+
+class CliDemAndSinkholesTests(unittest.TestCase):
+    def test_dem_and_hillshade_sinkholes_point_cloud_input(self):
+        import numpy as np
+        import yale.sinkholes as sinkholes
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            tile = root / 'sample.laz'
+            tile.write_bytes(b'LASF' + b'\x00' * 300)
+            settings_file = root / 'settings.yaml'
+            settings_file.write_text(
+                'dem_folder: custom_dems/\n'
+                'hillshade_folder: custom_hs/\n'
+                'sinkholes_folder: custom_sh/\n'
+                'qgis:\n'
+                '  project_file: map.qgz\n',
+                encoding='utf-8',
+            )
+
+            dem_npz = root / 'cache' / 'sample.dem.npz'
+            fake_dem_data = {
+                'dem_z': np.zeros((4, 4), dtype=np.float32),
+                'dem_depth': np.zeros((4, 4), dtype=np.float32),
+                'x_min': 0.0,
+                'y_min': 0.0,
+                'resolution': 1.0,
+            }
+            fake_info = {'origin': [0.0, 0.0, 0.0], 'count': 16}
+
+            # Test yale dem
+            stdout, stderr = StringIO(), StringIO()
+            with (patch.object(cli, '_prepare_tile_for_dem', return_value=(tile, fake_info, {})),
+                  patch.object(sinkholes, 'build_dem', return_value=(dem_npz, 3, 12)) as build_dem,
+                  redirect_stdout(stdout), redirect_stderr(stderr)):
+                code = cli.main(['dem', '--settings', str(settings_file), str(root)])
+
+            self.assertEqual(code, 0, stderr.getvalue())
+            self.assertEqual(build_dem.call_args.kwargs['dem_folder'], root / 'custom_dems')
+            self.assertEqual(build_dem.call_args.kwargs['tile_name'], 'sample')
+            self.assertEqual(stdout.getvalue().strip(), str(root / 'custom_dems' / 'sample.tif'))
+
+            # Test yale hillshade-sinkholes -pc (with QGIS import enabled, and then with --no-qgis)
+            stdout2, stderr2 = StringIO(), StringIO()
+            with (patch.object(cli, '_prepare_tile_for_dem', return_value=(tile, fake_info, {})),
+                  patch.object(sinkholes, 'build_dem', return_value=(dem_npz, 3, 12)),
+                  patch.object(sinkholes, 'load_dem_data', return_value=fake_dem_data),
+                  patch.object(sinkholes, 'compute_hillshade', return_value=np.zeros((4, 4, 3), dtype=np.uint8)),
+                  patch.object(sinkholes, 'write_hillshade_geotiff') as write_hs,
+                  patch.object(sinkholes, 'extract_sinkhole_points', return_value=[]),
+                  patch.object(sinkholes, 'write_sinkholes_geojson',
+                               return_value=root / 'custom_sh' / 'sample.geojson') as write_sh,
+                  patch.object(sinkholes, 'run_qgis_add') as run_qgis,
+                  redirect_stdout(stdout2), redirect_stderr(stderr2)):
+                code2 = cli.main(['hillshade-sinkholes', '--settings', str(settings_file), '-pc', str(tile)])
+
+            self.assertEqual(code2, 0, stderr2.getvalue())
+            write_hs.assert_called_once()
+            self.assertEqual(write_hs.call_args.args[0], root / 'custom_hs' / 'sample_hillshade.tif')
+            write_sh.assert_called_once()
+            self.assertEqual(write_sh.call_args.args[0], root / 'custom_sh' / 'sample.geojson')
+            run_qgis.assert_called_once()
+            self.assertEqual(run_qgis.call_args.args[0]['project_file'], str(root / 'map.qgz'))
+            lines = stdout2.getvalue().strip().splitlines()
+            self.assertEqual(lines, [
+                str(root / 'custom_hs' / 'sample_hillshade.tif'),
+                str(root / 'custom_sh' / 'sample.geojson'),
+            ])
+
+            # With --no-qgis, QGIS integration is skipped.
+            with (patch.object(cli, '_prepare_tile_for_dem', return_value=(tile, fake_info, {})),
+                  patch.object(sinkholes, 'build_dem', return_value=(dem_npz, 3, 12)),
+                  patch.object(sinkholes, 'load_dem_data', return_value=fake_dem_data),
+                  patch.object(sinkholes, 'compute_hillshade', return_value=np.zeros((4, 4, 3), dtype=np.uint8)),
+                  patch.object(sinkholes, 'write_hillshade_geotiff'),
+                  patch.object(sinkholes, 'extract_sinkhole_points', return_value=[]),
+                  patch.object(sinkholes, 'write_sinkholes_geojson', return_value=None),
+                  patch.object(sinkholes, 'run_qgis_add') as run_qgis_skipped,
+                  redirect_stdout(StringIO()), redirect_stderr(StringIO())):
+                code3 = cli.main([
+                    'hillshade-sinkholes', '--settings', str(settings_file), '--no-qgis',
+                    '--point-cloud-input', str(tile),
+                ])
+
+            self.assertEqual(code3, 0)
+            run_qgis_skipped.assert_not_called()
+
+    def test_hillshade_sinkholes_dem_geotiff_input_roundtrip(self):
+        import numpy as np
+        import yale.sinkholes as sinkholes
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            dem_tif = root / 'terrain.tif'
+            # 7x7 flat surface at z=100 with a 2 m deep sinkhole at center (3, 3)
+            dem_z = np.full((7, 7), 100.0, dtype=np.float32)
+            dem_z[3, 3] = 98.0
+            utm13_wkt = (
+                'PROJCS["NAD83 / UTM zone 13N",'
+                'GEOGCS["NAD83",DATUM["North_American_Datum_1983",'
+                'SPHEROID["GRS 1980",6378137,298.257222101]],'
+                'PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],'
+                'PROJECTION["Transverse_Mercator"],'
+                'PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",-105],'
+                'PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],'
+                'PARAMETER["false_northing",0],UNIT["metre",1]]'
+            )
+            sinkholes.write_geotiff(
+                dem_tif, dem_z, 500000.0, 3550000.0, 1.0, [0.0, 0.0, 0.0],
+                srs={'horizontal': utm13_wkt},
+            )
+
+            hs_dir = root / 'hs'
+            sh_dir = root / 'sh'
+            stdout, stderr = StringIO(), StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                code = cli.main([
+                    'hillshade-sinkholes',
+                    '-d', str(dem_tif),
+                    '--hillshade-folder', str(hs_dir),
+                    '--sinkholes-folder', str(sh_dir),
+                    '--no-qgis',
+                ])
+
+            self.assertEqual(code, 0, stderr.getvalue())
+            self.assertTrue((hs_dir / 'terrain_hillshade.tif').is_file())
+            self.assertTrue((sh_dir / 'terrain.geojson').is_file())
+            geojson = json.loads((sh_dir / 'terrain.geojson').read_text(encoding='utf-8'))
+            point_features = [f for f in geojson['features'] if (f.get('geometry') or {}).get('type') == 'Point']
+            self.assertEqual(len(point_features), 1)
+            self.assertAlmostEqual(point_features[0]['properties']['depth'], 2.0, places=3)
+
+    def test_hillshade_sinkholes_requires_exactly_one_input_flag(self):
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as exited:
+            cli.main(['hillshade-sinkholes'])
+        self.assertEqual(exited.exception.code, 2)
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as exited2:
+            cli.main(['hillshade-sinkholes', '-pc', 'a.laz', '-d', 'a.tif'])
+        self.assertEqual(exited2.exception.code, 2)

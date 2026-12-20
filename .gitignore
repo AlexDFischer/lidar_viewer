@@ -5,7 +5,7 @@ dist/
 __pycache__/
 *.pyc
 *.egg-info/
-/downloads/
+/default_project/
 hillshades/
 dems/
 sinkholes/

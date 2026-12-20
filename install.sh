@@ -42,8 +42,11 @@ INSTALL_REAL="$(cd -- "$INSTALL_DIR" && pwd)"
 
 if [ "$SOURCE_DIR" != "$INSTALL_REAL" ]; then
     echo "Installing YALE files to $INSTALL_DIR..."
-    for dir in bin src .cache; do
+    for dir in bin src .cache examples; do
         if [ ! -d "$SOURCE_DIR/$dir" ]; then
+            if [ "$dir" = "examples" ]; then
+                continue
+            fi
             echo "Error: expected directory '$dir' in $SOURCE_DIR." >&2
             exit 1
         fi

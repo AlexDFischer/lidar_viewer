@@ -14,7 +14,10 @@ import tomllib
 
 
 KERNELS = ('point_scan', 'steep_faces', 'fill_dem')
-ROOT_FILES = ('pyproject.toml', 'pixi.toml', 'pixi.lock', 'settings.yaml', 'README.md', 'install.sh')
+ROOT_FILES = (
+    'pyproject.toml', 'pixi.toml', 'pixi.lock', 'settings.yaml', 'README.md', 'install.sh',
+    'examples/add_to_qgis.py', 'examples/sinkholes_layer_style.qml',
+)
 LINUX_RPATH = '$ORIGIN/../.pixi/envs/default/lib'
 EXAMPLE_SETTINGS_HEADER = (
     '# Example YALE settings file showing all default values.\n'

@@ -17,7 +17,7 @@ from yale.viewer_config import (
 class ViewerConfigTests(unittest.TestCase):
     def test_default_folder_and_cache(self):
         settings = Path('/project/viewer/settings.yaml')
-        self.assertEqual(default_folder({}, settings), Path('/project/viewer/downloads'))
+        self.assertEqual(default_folder({}, settings), Path('/project/viewer/default_project'))
         folder = default_folder({'default_folder': 'test project'}, settings)
         self.assertEqual(folder_cache(folder), Path('/project/viewer/test project/.cache/full-resolution'))
         self.assertEqual(default_folder({'default_folder': '/tiles'}, settings), Path('/tiles'))
@@ -28,7 +28,7 @@ class ViewerConfigTests(unittest.TestCase):
         settings = Path('/project/folder/settings.yaml')
         self.assertIsNone(dem_folder({}, settings))
         self.assertEqual(hillshade_folder({}, settings), Path('/project/folder/hillshades'))
-        self.assertIsNone(sinkholes_folder({}, settings))
+        self.assertEqual(sinkholes_folder({}, settings), Path('/project/folder/sinkholes'))
         for key, reader in (('dem_folder', dem_folder), ('hillshade_folder', hillshade_folder),
                             ('sinkholes_folder', sinkholes_folder)):
             self.assertIsNone(reader({key: None}, settings))
@@ -40,12 +40,14 @@ class ViewerConfigTests(unittest.TestCase):
 
     def test_qgis_settings(self):
         settings = Path('/project/folder/settings.yaml')
+        repo_root = Path(__file__).resolve().parents[1]
         defaults = qgis_settings({}, settings)
         self.assertIsNone(defaults['project_file'])
-        self.assertIsNone(defaults['script'])
+        self.assertEqual(defaults['script'], str((repo_root / 'examples' / 'add_to_qgis.py').resolve()))
         self.assertEqual(defaults['hillshades_group'], 'hillshades')
         self.assertEqual(defaults['sinkholes_group'], 'sinkholes')
-        self.assertIsNone(defaults['sinkholes_style_file'])
+        self.assertEqual(defaults['sinkholes_style_file'],
+                         str((repo_root / 'examples' / 'sinkholes_layer_style.qml').resolve()))
         self.assertIsNone(defaults['python_path'])
 
         configured = qgis_settings({'qgis': {
