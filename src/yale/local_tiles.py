@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from terrain.las_header import header
+from yale.las_header import header
 
 
 def crs_signature(srs):
@@ -86,7 +86,7 @@ def catalog_local_tiles(cache_dir, directories, read_srs, *, xy=None, signature=
 
 
 def startup_scene(entries):
-    """Select the largest group that can share Terrain's projected scene."""
+    """Select the largest group that can share YALE's projected scene."""
     groups = {}
     for entry in entries:
         signature = crs_signature(entry['srs'])

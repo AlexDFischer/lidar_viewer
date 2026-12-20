@@ -6,11 +6,11 @@ import math
 from pathlib import Path
 import re
 import sys
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from terrain.lidar_classes import CLASSES
+from yale.lidar_classes import CLASSES
 
 
 SIDEBAR_SECTIONS = (
@@ -119,6 +119,19 @@ def default_class_colors() -> dict[int, str]:
     return {code: hex_color for code, (_, hex_color) in CLASSES.items()}
 
 
+@dataclass(frozen=True)
+class SettingGroup:
+    """Annotation metadata assigning a Pydantic setting field (or nested model) to a UI group."""
+    name: str
+
+
+def _field_group(field_info: Any) -> str | None:
+    for meta in getattr(field_info, 'metadata', ()):
+        if isinstance(meta, SettingGroup):
+            return meta.name
+    return None
+
+
 class QgisSettings(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
@@ -126,7 +139,7 @@ class QgisSettings(BaseModel):
         default=None,
         title='QGIS project file',
         description=(
-            'Optional QGIS project (.qgz / .qgs) where Terrain automatically adds newly '
+            'Optional QGIS project (.qgz / .qgs) where YALE automatically adds newly '
             'exported hillshades and sinkhole GeoJSON layers. Relative paths resolve from '
             'the settings.yaml directory. Leave empty to disable.'
         ),
@@ -136,7 +149,7 @@ class QgisSettings(BaseModel):
         default=None,
         title='QGIS integration script',
         description=(
-            'Optional Python script for adding layers to QGIS. Leave empty to use Terrain\'s '
+            'Optional Python script for adding layers to QGIS. Leave empty to use YALE\'s '
             'bundled examples/add_to_qgis.py, or point to your own customized copy.'
         ),
         json_schema_extra={'widget': 'file', 'filter': 'Python scripts (*.py);;All files (*)'},
@@ -156,7 +169,7 @@ class QgisSettings(BaseModel):
         title='QGIS sinkholes style file',
         description=(
             'Optional .qml style file for exported sinkhole layers. Leave empty (null) to use '
-            'Terrain\'s bundled style, or select a custom .qml file.'
+            'YALE\'s bundled style, or select a custom .qml file.'
         ),
         json_schema_extra={
             'widget': 'file',
@@ -252,7 +265,7 @@ class KeyBindingsSettings(BaseModel):
     toggle_dem: str = Field(default='Ctrl+E', title='Key: Toggle DEM', description='Switch between points and the bare-earth DEM.', json_schema_extra={'widget': 'key_sequence'})
     build_hillshade: str = Field(default='Ctrl+H', title='Key: Build hillshade & sinkholes', description='Export sinkhole-highlighted hillshade and GeoJSON.', json_schema_extra={'widget': 'key_sequence'})
     toggle_satellite: str = Field(default='Ctrl+G', title='Key: Toggle satellite overlay', description='Toggle Google Maps satellite imagery.', json_schema_extra={'widget': 'key_sequence'})
-    close: str = Field(default='Ctrl+Q', title='Key: Quit', description='Quit Terrain.', json_schema_extra={'widget': 'key_sequence'})
+    close: str = Field(default='Ctrl+Q', title='Key: Quit', description='Quit YALE.', json_schema_extra={'widget': 'key_sequence'})
 
     @field_validator('*', mode='before')
     @classmethod
@@ -442,10 +455,10 @@ class SinkholeExtractionSettings(BaseModel):
         return self
 
 
-class TerrainSettings(BaseModel):
+class YaleSettings(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
-    default_folder: str = Field(
+    default_folder: Annotated[str, SettingGroup('Folders')] = Field(
         default='downloads/',
         title='Startup project folder',
         description=(
@@ -454,67 +467,67 @@ class TerrainSettings(BaseModel):
         ),
         json_schema_extra={'widget': 'dir', 'global_only': True},
     )
-    dem_folder: str | None = Field(
+    dem_folder: Annotated[str | None, SettingGroup('Folders')] = Field(
         default=None,
         title='DEM GeoTIFF export folder',
         description=(
-            'Optional directory where Terrain exports georeferenced GeoTIFF (.tif) DEMs. '
+            'Optional directory where YALE exports georeferenced GeoTIFF (.tif) DEMs. '
             'Relative paths resolve from the settings.yaml directory. Leave empty to disable.'
         ),
         json_schema_extra={'widget': 'dir'},
     )
-    hillshade_folder: str | None = Field(
+    hillshade_folder: Annotated[str | None, SettingGroup('Folders')] = Field(
         default='hillshades/',
         title='Hillshade export folder',
         description=(
-            'Directory where Terrain writes sinkhole-highlighted hillshade GeoTIFFs '
+            'Directory where YALE writes sinkhole-highlighted hillshade GeoTIFFs '
             '(<tile>_hillshade.tif). Relative paths resolve from the settings.yaml directory. '
             'Leave empty to disable.'
         ),
         json_schema_extra={'widget': 'dir'},
     )
-    sinkholes_folder: str | None = Field(
+    sinkholes_folder: Annotated[str | None, SettingGroup('Folders')] = Field(
         default=None,
         title='Sinkholes GeoJSON export folder',
         description=(
-            'Optional directory where Terrain exports extracted sinkhole points as GeoJSON '
+            'Optional directory where YALE exports extracted sinkhole points as GeoJSON '
             '(<tile>.geojson). Relative paths resolve from the settings.yaml directory. '
             'Leave empty to disable.'
         ),
         json_schema_extra={'widget': 'dir'},
     )
-    qgis: QgisSettings = Field(
+    qgis: Annotated[QgisSettings, SettingGroup('QGIS Integration')] = Field(
         default_factory=QgisSettings,
         title='QGIS integration',
         description='Optional automatic layer import into a QGIS project.',
     )
-    selection_radius_px: float = Field(
+    selection_radius_px: Annotated[float, SettingGroup('Display & Navigation')] = Field(
         default=10.0,
         gt=0.0,
         title='Selection radius (px)',
         description='Maximum distance from a left click to a point in screen pixels.',
         json_schema_extra={'step': 1.0, 'decimals': 1},
     )
-    point_size_px: int = Field(
+    point_size_px: Annotated[int, SettingGroup('Display & Navigation')] = Field(
         default=3,
         ge=1,
         le=MAX_POINT_SIZE,
         title='Point size (px)',
         description=f'Diameter of points in Points view, in screen pixels (1 to {MAX_POINT_SIZE}).',
     )
-    navigation_center_radius_px: float = Field(
+    navigation_center_radius_px: Annotated[float, SettingGroup('Display & Navigation')] = Field(
         default=10.0,
         gt=0.0,
         title='Navigation center radius (px)',
         description='Prefer the nearest return to the vantage within this many pixels of screen center.',
         json_schema_extra={'step': 1.0, 'decimals': 1},
     )
-    center_pick_backend: CenterPickBackend = Field(
+    center_pick_backend: Annotated[CenterPickBackend, SettingGroup('Display & Navigation')] = Field(
         default='auto',
         title='Center pick backend',
         description='auto uses the compiled Rust center picker when available; python always uses NumPy.',
     )
-    satellite_cache_tile_distances: float = Field(
+    satellite_cache_tile_distances: Annotated[float, SettingGroup('Display & Navigation')] = Field(
         default=10.0,
         ge=0.0,
         title='Satellite cache distance (tiles)',
@@ -524,28 +537,28 @@ class TerrainSettings(BaseModel):
         ),
         json_schema_extra={'step': 1.0, 'decimals': 1},
     )
-    triangulation: TriangulationSettings = Field(
+    triangulation: Annotated[TriangulationSettings, SettingGroup('Triangulation')] = Field(
         default_factory=TriangulationSettings,
         title='Triangulation',
         description='CPU terrain meshing thresholds.',
     )
-    sinkhole_extraction: SinkholeExtractionSettings = Field(
+    sinkhole_extraction: Annotated[SinkholeExtractionSettings, SettingGroup('Sinkhole Extraction')] = Field(
         default_factory=SinkholeExtractionSettings,
         title='Sinkhole extraction',
         description='Bare-earth DEM gridding, depression filling, and hillshade parameters.',
     )
-    sidebar_sections: list[SidebarSectionConfig] = Field(
+    sidebar_sections: Annotated[list[SidebarSectionConfig], SettingGroup('Sidebar')] = Field(
         default_factory=default_sidebar_sections,
         title='Sidebar sections',
         description='Order and initial expanded state of sidebar panels.',
         json_schema_extra={'widget': 'sidebar_sections'},
     )
-    keys: KeyBindingsSettings = Field(
+    keys: Annotated[KeyBindingsSettings, SettingGroup('Keyboard Shortcuts')] = Field(
         default_factory=KeyBindingsSettings,
         title='Keyboard shortcuts',
         description='Qt shortcut names (e.g. "W", "Up", "Shift+T", "Ctrl+O"). Each action needs a distinct binding.',
     )
-    class_colors: dict[int, str] = Field(
+    class_colors: Annotated[dict[int, str], SettingGroup('Classification Colors')] = Field(
         default_factory=default_class_colors,
         title='LAS classification colors',
         description='LAS classification colors (codes 0–255) in "#RRGGBB" format.',
@@ -626,12 +639,13 @@ class TerrainSettings(BaseModel):
 
 @dataclass(frozen=True)
 class SettingFieldSpec:
-    """Metadata for one leaf setting field discovered by introspecting TerrainSettings."""
+    """Metadata for one leaf setting field discovered by introspecting YaleSettings."""
     path: str
     field_info: Any
     model_cls: type[BaseModel]
     field_name: str
     annotation: Any
+    group: str = 'General'
 
     @property
     def extra(self) -> dict[str, Any]:
@@ -647,14 +661,19 @@ class SettingFieldSpec:
         return self.field_info.description or ''
 
 
-def iter_setting_fields(model_cls: type[BaseModel] = TerrainSettings, prefix: str = '') -> list[SettingFieldSpec]:
+def iter_setting_fields(
+    model_cls: type[BaseModel] = YaleSettings,
+    prefix: str = '',
+    default_group: str = 'General',
+) -> list[SettingFieldSpec]:
     """Walk a Pydantic settings model and return all leaf SettingFieldSpec entries in declaration order."""
     specs: list[SettingFieldSpec] = []
     for name, field_info in model_cls.model_fields.items():
         path = f'{prefix}.{name}' if prefix else name
         annotation = field_info.annotation
+        group = _field_group(field_info) or default_group
         if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-            specs.extend(iter_setting_fields(annotation, path))
+            specs.extend(iter_setting_fields(annotation, path, default_group=group))
         else:
             specs.append(SettingFieldSpec(
                 path=path,
@@ -662,11 +681,22 @@ def iter_setting_fields(model_cls: type[BaseModel] = TerrainSettings, prefix: st
                 model_cls=model_cls,
                 field_name=name,
                 annotation=annotation,
+                group=group,
             ))
     return specs
 
 
-def _nested_model_keys(model_cls: type[BaseModel] = TerrainSettings) -> dict[str, type[BaseModel]]:
+def grouped_setting_fields(
+    model_cls: type[BaseModel] = YaleSettings,
+) -> list[tuple[str, list[SettingFieldSpec]]]:
+    """Return (group_name, [SettingFieldSpec, ...]) pairs in first-appearance order."""
+    groups: dict[str, list[SettingFieldSpec]] = {}
+    for spec in iter_setting_fields(model_cls):
+        groups.setdefault(spec.group, []).append(spec)
+    return list(groups.items())
+
+
+def _nested_model_keys(model_cls: type[BaseModel] = YaleSettings) -> dict[str, type[BaseModel]]:
     return {
         name: info.annotation
         for name, info in model_cls.model_fields.items()
@@ -674,7 +704,7 @@ def _nested_model_keys(model_cls: type[BaseModel] = TerrainSettings) -> dict[str
     }
 
 
-def overridden_paths(mapping: dict[str, Any], model_cls: type[BaseModel] = TerrainSettings,
+def overridden_paths(mapping: dict[str, Any], model_cls: type[BaseModel] = YaleSettings,
                      prefix: str = '') -> set[str]:
     """Return dotted leaf field paths explicitly present in a project override mapping."""
     if not isinstance(mapping, dict):
@@ -739,10 +769,10 @@ def format_validation_error(error: ValidationError, label: str = '') -> str:
     return '\n'.join(lines) if lines else str(error)
 
 
-def parse_settings_model(content: dict[str, Any], label: str = '') -> TerrainSettings:
-    """Validate a raw settings dict into a TerrainSettings Pydantic model."""
+def parse_settings_model(content: dict[str, Any], label: str = '') -> YaleSettings:
+    """Validate a raw settings dict into a YaleSettings Pydantic model."""
     try:
-        return TerrainSettings.model_validate(content)
+        return YaleSettings.model_validate(content)
     except ValidationError as error:
         raise ValueError(format_validation_error(error, label)) from error
 
@@ -753,7 +783,7 @@ def _source_label(source):
 
 def folder_settings_template(global_settings_path):
     return (
-        '# Project-specific Terrain settings for this folder.\n'
+        '# Project-specific YALE settings for this folder.\n'
         '# Any setting you add here overrides the global defaults in:\n'
         f'#   {Path(global_settings_path).resolve()}\n'
         '# Leave this file empty to use the global settings, or uncomment and edit\n'
@@ -850,7 +880,7 @@ def load_folder_settings(global_path, folder=None, *, global_content=None):
 def default_folder(content, path):
     value = content.get('default_folder', 'downloads/')
     try:
-        validated = TerrainSettings.model_validate({'default_folder': value}).default_folder
+        validated = YaleSettings.model_validate({'default_folder': value}).default_folder
     except ValidationError as error:
         raise ValueError(f'{path.name}: default_folder must be a directory path.') from error
     return (path.resolve().parent / Path(validated).expanduser()).resolve()
@@ -862,7 +892,7 @@ def _optional_folder(content, path, key):
         return None
     label = _source_label(path)
     try:
-        validated = getattr(TerrainSettings.model_validate({key: value}), key)
+        validated = getattr(YaleSettings.model_validate({key: value}), key)
     except ValidationError as error:
         raise ValueError(f'{label}: {key} must be a directory path or null.') from error
     return (Path(path).resolve().parent / Path(validated).expanduser()).resolve()
@@ -920,7 +950,7 @@ def center_pick_backend(content, path):
     label = _source_label(path)
     backend = content.get('center_pick_backend', 'auto')
     try:
-        return TerrainSettings.model_validate({'center_pick_backend': backend}).center_pick_backend
+        return YaleSettings.model_validate({'center_pick_backend': backend}).center_pick_backend
     except ValidationError as error:
         raise ValueError(f'{label}: center_pick_backend must be auto or python.') from error
 
@@ -929,7 +959,7 @@ def satellite_cache_tile_distances(content, path):
     label = _source_label(path)
     distance = content.get('satellite_cache_tile_distances', 10)
     try:
-        return TerrainSettings.model_validate(
+        return YaleSettings.model_validate(
             {'satellite_cache_tile_distances': distance}
         ).satellite_cache_tile_distances
     except ValidationError as error:
@@ -940,7 +970,7 @@ def sidebar_sections(content, path):
     label = _source_label(path)
     entries = content.get('sidebar_sections', [])
     try:
-        parsed = TerrainSettings.model_validate({'sidebar_sections': entries}).sidebar_sections
+        parsed = YaleSettings.model_validate({'sidebar_sections': entries}).sidebar_sections
     except ValidationError as error:
         raise ValueError(f'{label}: sidebar_sections: {format_validation_error(error)}') from error
     configured = {entry.section: entry.expanded for entry in parsed}

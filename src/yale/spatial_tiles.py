@@ -6,8 +6,8 @@ import tempfile
 
 import numpy as np
 
-from terrain.full_resolution import CHUNK_POINTS, HEADER_BYTES, VERTEX
-from terrain.minimap import clip_planes
+from yale.full_resolution import CHUNK_POINTS, HEADER_BYTES, VERTEX
+from yale.minimap import clip_planes
 
 GRID = 32
 

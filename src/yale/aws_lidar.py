@@ -349,7 +349,7 @@ class LidarS3:
             with closing(self._open('GET', offer['key'], {}, credentials, {'if-match':offer['etag']})) as response:
                 if int(response.headers.get('Content-Length','-1')) != offer['size']:
                     raise ValueError('Object size changed; transfer stopped before reading its body.')
-                with tempfile.NamedTemporaryFile(dir=self.data_dir, prefix='.terrain-', suffix='.part',
+                with tempfile.NamedTemporaryFile(dir=self.data_dir, prefix='.yale-', suffix='.part',
                                                  delete=False) as f:
                     tmp = Path(f.name)
                     while received < offer['size']:

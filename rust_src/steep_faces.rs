@@ -56,7 +56,7 @@ unsafe fn push_rank(heap: *mut isize, size: &mut usize, rank: isize) {
 /// All pointer arguments must point to valid, non-overlapping buffers sized according
 /// to the NumPy edge table produced by `triangulation.grow_steep_faces`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn terrain_grow_steep_faces_v1(
+pub unsafe extern "C" fn yale_grow_steep_faces_v1(
     face_count: usize,
     priority: *const isize,
     rank: *const isize,

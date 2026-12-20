@@ -18,12 +18,12 @@ import uuid
 
 import numpy as np
 
-from terrain.coordinates import TileCoordinates
-from terrain.full_resolution import VERTEX
-from terrain.native_kernel import load_kernel
-from terrain.sinkhole_colormaps import depth_to_rgb
-from terrain.spatial_tiles import GRID, Blocks, block_ids
-from terrain.viewer_config import sinkhole_settings
+from yale.coordinates import TileCoordinates
+from yale.full_resolution import VERTEX
+from yale.native_kernel import load_kernel
+from yale.sinkhole_colormaps import depth_to_rgb
+from yale.spatial_tiles import GRID, Blocks, block_ids
+from yale.viewer_config import sinkhole_settings
 
 DEM_VERTEX = np.dtype([('xyz', '<f4', 3), ('rgba', 'u1', 4), ('depth', '<f4')])
 RASTER_BATCH = 2_000_000
@@ -82,7 +82,7 @@ def load_dem_data(path):
 def fill_dem_kernel():
     arr_in = np.ctypeslib.ndpointer(dtype=np.float32, flags=('C_CONTIGUOUS', 'ALIGNED'))
     arr_out = np.ctypeslib.ndpointer(dtype=np.float32, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
-    return load_kernel('fill_dem', 'terrain_fill_dem_v1',
+    return load_kernel('fill_dem', 'yale_fill_dem_v1',
                        [ctypes.c_int64, ctypes.c_int64, arr_in, arr_out],
                        restype=ctypes.c_int)
 
@@ -92,7 +92,7 @@ def rasterize_dem_kernel():
     u8_in = np.ctypeslib.ndpointer(dtype=np.uint8, flags=('C_CONTIGUOUS', 'ALIGNED'))
     f32_out = np.ctypeslib.ndpointer(dtype=np.float32, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
     u8_out = np.ctypeslib.ndpointer(dtype=np.uint8, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
-    return load_kernel('fill_dem', 'terrain_rasterize_dem_v1', [
+    return load_kernel('fill_dem', 'yale_rasterize_dem_v1', [
         ctypes.c_int64, ctypes.c_void_p, u8_in,
         ctypes.c_int64, ctypes.c_int64,
         ctypes.c_double, ctypes.c_double, ctypes.c_double,
@@ -105,7 +105,7 @@ def rasterize_dem_1x1_kernel():
     u8_in = np.ctypeslib.ndpointer(dtype=np.uint8, flags=('C_CONTIGUOUS', 'ALIGNED'))
     f32_out = np.ctypeslib.ndpointer(dtype=np.float32, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
     u8_out = np.ctypeslib.ndpointer(dtype=np.uint8, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
-    return load_kernel('fill_dem', 'terrain_rasterize_dem_1x1_v1', [
+    return load_kernel('fill_dem', 'yale_rasterize_dem_1x1_v1', [
         ctypes.c_int64, ctypes.c_void_p, u8_in,
         ctypes.c_int64, ctypes.c_int64,
         ctypes.c_double, ctypes.c_double, ctypes.c_double,
@@ -119,7 +119,7 @@ def fill_empty_adj4_kernel():
     u8_in = np.ctypeslib.ndpointer(dtype=np.uint8, flags=('C_CONTIGUOUS', 'ALIGNED'))
     f32_out = np.ctypeslib.ndpointer(dtype=np.float32, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
     u8_out = np.ctypeslib.ndpointer(dtype=np.uint8, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
-    return load_kernel('fill_dem', 'terrain_fill_empty_adj4_v1', [
+    return load_kernel('fill_dem', 'yale_fill_empty_adj4_v1', [
         ctypes.c_int64, ctypes.c_int64,
         f32_in, u8_in, f32_out, u8_out,
     ])
@@ -581,7 +581,7 @@ def write_sinkholes_geojson(path, points, info, settings, srs=None):
         'type': 'Feature',
         'properties': {
             'visible': True,
-            'title': 'Terrain automatic sinkholes',
+            'title': 'YALE automatic sinkholes',
             'class': 'Folder',
             'labelVisible': True,
         },
@@ -625,7 +625,7 @@ def write_sinkholes_geojson(path, points, info, settings, srs=None):
     output = {
         'type': 'FeatureCollection',
         'properties': {
-            'name': 'Terrain automatic sinkholes',
+            'name': 'YALE automatic sinkholes',
             'updated_date': now_str,
             'time_created': now_str,
             'notes': (

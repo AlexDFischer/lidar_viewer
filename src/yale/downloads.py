@@ -1,4 +1,4 @@
-"""Point-cloud download providers and the worker used by Terrain's download dialog."""
+"""Point-cloud download providers and the worker used by YALE's download dialog."""
 import argparse
 from dataclasses import asdict, dataclass
 import hashlib
@@ -18,14 +18,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from terrain.aws_lidar import BUCKET, NANO, LidarS3, S3ResponseError, UsageLedger
+from yale.aws_lidar import BUCKET, NANO, LidarS3, S3ResponseError, UsageLedger
 
-from terrain.aws_credentials import config_directory, resolve_credentials, save_preference
-from terrain.las_header import header
+from yale.aws_credentials import config_directory, resolve_credentials, save_preference
+from yale.las_header import header
 
 
 def log_verbose(message):
-    print(f'[Terrain download] {message}', file=sys.stderr, flush=True)
+    print(f'[YALE download] {message}', file=sys.stderr, flush=True)
 
 
 def _format_http_error(url, error):
@@ -167,7 +167,7 @@ class USGSPublic:
 
     def open(self, url):
         public_url(url)
-        request = Request(url, headers={'User-Agent': 'Terrain LiDAR viewer', 'Accept-Encoding': 'identity'})
+        request = Request(url, headers={'User-Agent': 'YALE (Yet Another Lidar Explorer)', 'Accept-Encoding': 'identity'})
         try:
             return self.opener.open(request, timeout=25)
         except HTTPError as error:
@@ -280,7 +280,7 @@ class USGSPublic:
                 total = length if length is not None else tile.size
                 received, last_update = 0, monotonic()
                 progress(0, total)
-                with tempfile.NamedTemporaryFile(dir=directory, prefix='.terrain-', suffix='.part',
+                with tempfile.NamedTemporaryFile(dir=directory, prefix='.yale-', suffix='.part',
                                                  delete=False) as output:
                     temporary = Path(output.name)
                     while chunk := response.read(256 * 1024):

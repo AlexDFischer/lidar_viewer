@@ -50,31 +50,31 @@ elif find_spec('PyQt6'):
 else:
     raise RuntimeError('Install PySide6 or PyQt6 to run the Qt viewer.')
 
-from terrain.aws_credentials import ENV_KEYS, CredentialError, browser_command, selected_profile
-from terrain.coordinates import PointPicker, TileCoordinates, parse_wgs84
-from terrain.downloads import (
+from yale.aws_credentials import ENV_KEYS, CredentialError, browser_command, selected_profile
+from yale.coordinates import PointPicker, TileCoordinates, parse_wgs84
+from yale.downloads import (
     PAID_PROVIDER, PROVIDERS, contains_wgs84, covering_tiles, download_method, paid_estimate, paid_ledger,
     requester_pays_key, save_download_method, search_bounds,
 )
-from terrain.full_resolution import packed_path
-from terrain.las_header import LAS_PATTERNS, point_cloud_path, source_version
-from terrain.lidar_classes import class_label, format_share, palette_with_overrides
-from terrain.local_tiles import crs_signature, remember_directories, startup_scene
-from terrain.minimap import overview_frame, view_footprint
-from terrain.native_viewer import DEFAULT_POINT_SIZE, Camera, Renderer, SETTINGS_PATH, VIEWER_DIR, benchmark_tile, coordinate_rows
-from terrain.point_scan import load_center_scan
-from terrain.settings_dialog import SettingsDialog
-from terrain.satellite import (
+from yale.full_resolution import packed_path
+from yale.las_header import LAS_PATTERNS, point_cloud_path, source_version
+from yale.lidar_classes import class_label, format_share, palette_with_overrides
+from yale.local_tiles import crs_signature, remember_directories, startup_scene
+from yale.minimap import overview_frame, view_footprint
+from yale.native_viewer import DEFAULT_POINT_SIZE, Camera, Renderer, SETTINGS_PATH, VIEWER_DIR, benchmark_tile, coordinate_rows
+from yale.point_scan import load_center_scan
+from yale.settings_dialog import SettingsDialog
+from yale.satellite import (
     GOOGLE_TILE_KEY, HORIZONTAL_UNIT_METERS, MAX_ZOOM, SATELLITE_PROVIDERS, TILE_SIZE,
     GoogleSatellite, GoogleXYZ, SatelliteCache, plan_atlas, satellite_options,
     save_satellite_options, zoom_for_distance,
 )
-from terrain.spatial_tiles import Blocks, source_row_dtype, source_rows_path, spatial_path
-from terrain.sinkhole_colormaps import colormap_rgb
-from terrain.sinkholes import build_dem_mesh, cached_dem, dem_path, load_dem_data
-from terrain.tile_scene import ScenePicker, TileBounds, tile_contains_xy, tile_extents, tile_matrix
-from terrain.triangulation import available_cores, cached_mesh, mesh_path
-from terrain.viewer_config import (
+from yale.spatial_tiles import Blocks, source_row_dtype, source_rows_path, spatial_path
+from yale.sinkhole_colormaps import colormap_rgb
+from yale.sinkholes import build_dem_mesh, cached_dem, dem_path, load_dem_data
+from yale.tile_scene import ScenePicker, TileBounds, tile_contains_xy, tile_extents, tile_matrix
+from yale.triangulation import available_cores, cached_mesh, mesh_path
+from yale.viewer_config import (
     center_pick_backend, default_folder, dem_folder, ensure_folder_settings, folder_cache,
     hillshade_folder, load_folder_settings, mesh_settings, qgis_settings,
     read_settings, satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
@@ -201,7 +201,7 @@ class TileLoader(QProcess):
 
     def load(self, path=None, point_index=None, source_version=None, *, catalog=None, local_search=None):
         python = os.environ.get('POINT_CLOUD_PDAL_PYTHON') or sys.executable
-        arguments = ['-m', 'terrain.tile_worker']
+        arguments = ['-m', 'yale.tile_worker']
         if path is not None:
             arguments.append(str(path))
         arguments.append(str(self.cache_dir.resolve()))
@@ -355,7 +355,7 @@ class AwsCredentialsPanel(QWidget):
         self.update_buttons()
         self.status.setText('Checking the AWS credential source…')
         self.check_worker.run_worker(sys.executable, [
-            '-m', 'terrain.aws_credentials', f'--profile={self.profile.text()}', '--save-profile',
+            '-m', 'yale.aws_credentials', f'--profile={self.profile.text()}', '--save-profile',
         ])
 
     def checked(self, result):
@@ -439,7 +439,7 @@ class DownloadOptionsDialog(QDialog):
                 self.usage.setText(
                     f'{usage["month"]} usage · ${usage["estimate_usd"]:,.4f} estimated · '
                     f'{usage["budgeted_bytes"] / 1024**3:,.3f} GiB reserved · {usage["requests"]:,} requests. '
-                    'Limits apply to Terrain’s ledger.')
+                    'Limits apply to YALE’s ledger.')
             except (OSError, sqlite3.Error):
                 self.error.setText('Could not read the local AWS usage ledger.')
         self.adjustSize()
@@ -482,7 +482,7 @@ class SatelliteOptionsDialog(QDialog):
         paid_layout = QVBoxLayout(self.paid)
         note = QLabel(
             'Uses the Google Map Tiles API (tile.googleapis.com). Requests may count toward '
-            'Google Cloud billing. Saved keys are stored in your local Terrain config directory.'
+            'Google Cloud billing. Saved keys are stored in your local YALE config directory.'
         )
         note.setWordWrap(True)
         paid_layout.addWidget(note)
@@ -545,7 +545,7 @@ def paid_cost_text(tiles):
 
 def log_download_errors(operation, errors):
     for error in errors:
-        print(f'Terrain download ({operation}): {error}', file=sys.stderr, flush=True)
+        print(f'YALE download ({operation}): {error}', file=sys.stderr, flush=True)
 
 
 def download_tile_items(tile, checked):
@@ -738,7 +738,7 @@ class DownloadDialog(QDialog):
         self.show_status(message)
         self.update_buttons()
         self.worker.run_worker(sys.executable, [
-            '-m', 'terrain.downloads', self.provider, operation, *values,
+            '-m', 'yale.downloads', self.provider, operation, *values,
         ])
 
     def search(self):
@@ -1046,7 +1046,7 @@ class NavigationDownloads:
         self.run('search', json.dumps(self.query))
 
     def run(self, operation, *args):
-        self.worker.run_worker(sys.executable, ['-m', 'terrain.downloads', self.provider, operation, *args])
+        self.worker.run_worker(sys.executable, ['-m', 'yale.downloads', self.provider, operation, *args])
 
     def current_scene(self):
         tiles = self.window.viewport.tiles
@@ -2153,7 +2153,7 @@ class Sidebar(QScrollArea):
             self.ensureWidgetVisible(self.selection, 0, 8)
 
 
-class TerrainViewport(QOpenGLWidget):
+class YaleViewport(QOpenGLWidget):
     view_changed = Signal()
     tile_ready = Signal(object, object)
     load_failed = Signal(str)
@@ -2822,11 +2822,11 @@ class DeferredViewportSplitter(QSplitter):
             self.dragging_changed.emit(dragging)
 
 
-class TerrainWindow(QMainWindow):
+class YaleWindow(QMainWindow):
     def __init__(self, args, keys):
         super().__init__()
-        self.setWindowTitle('Terrain')
-        self.viewport = TerrainViewport(keys, args.benchmark)
+        self.setWindowTitle('YALE')
+        self.viewport = YaleViewport(keys, args.benchmark)
         self.center_scan = load_center_scan() if keys.center_pick_backend == 'auto' and not args.benchmark else None
         self.sidebar = None
         self.toast = None
@@ -3059,7 +3059,7 @@ class TerrainWindow(QMainWindow):
         self.viewport.setFocus()
 
     def choose_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, 'Open Terrain folder', str(self.tile_directories[0]))
+        folder = QFileDialog.getExistingDirectory(self, 'Open YALE folder', str(self.tile_directories[0]))
         if folder:
             self.open_folder(Path(folder))
         self.viewport.setFocus()
@@ -3379,7 +3379,7 @@ class TerrainWindow(QMainWindow):
         self.loading = False
         self.open_action.setEnabled(True)
         self.progress.hide()
-        print(f'Terrain: {message}', file=sys.stderr, flush=True)
+        print(f'YALE: {message}', file=sys.stderr, flush=True)
         if self.sidebar is not None:
             self.statusBar().showMessage(message)
         else:
@@ -3748,13 +3748,13 @@ class TerrainWindow(QMainWindow):
 
     def update_tile_status(self):
         tiles = self.viewport.tiles
-        title, status = 'Terrain', 'Open a point cloud.'
+        title, status = 'YALE', 'Open a point cloud.'
         if len(tiles) == 1:
             info = next(iter(tiles.values()))['info']
             status = f'{info["count"]:,} points'
-            title = f'Terrain — {info["name"]} — {status}'
+            title = f'YALE — {info["name"]} — {status}'
         elif tiles:
-            title, status = f'Terrain — {len(tiles)} tiles', f'{len(tiles)} tiles opened'
+            title, status = f'YALE — {len(tiles)} tiles', f'{len(tiles)} tiles opened'
         self.setWindowTitle(title)
         self.statusBar().showMessage(status)
 
@@ -3853,7 +3853,7 @@ class TerrainWindow(QMainWindow):
         self.mesh_job = scene, path, vertices
         self.sidebar.show_mesh_status('Starting mesh worker…')
         self.mesh_loader.run_worker(sys.executable, [
-            '-m', 'terrain.triangulation', str(vertices),
+            '-m', 'yale.triangulation', str(vertices),
             json.dumps(payload['info']), json.dumps(view.keys.mesh_settings),
             '--workers', str(self.sidebar.mesh_cores.value()),
         ])
@@ -3883,7 +3883,7 @@ class TerrainWindow(QMainWindow):
 
     def mesh_upload_failed(self, path, message):
         name = Path(path).name
-        print(f'Terrain mesh upload ({name}): {message}', file=sys.stderr, flush=True)
+        print(f'YALE mesh upload ({name}): {message}', file=sys.stderr, flush=True)
         if self.mesh_job is None and path == self.mesh_target():
             self.update_mesh_panel()
         self.statusBar().showMessage('Mesh upload failed. See terminal for details.', 5000)
@@ -4039,7 +4039,7 @@ class TerrainWindow(QMainWindow):
         self.dem_job = scene, path, vertices, kind
         self.sidebar.show_dem_status('Starting export worker…' if kind == 'hillshade' else 'Starting DEM worker…')
         worker_args = [
-            '-m', 'terrain.sinkholes', str(vertices),
+            '-m', 'yale.sinkholes', str(vertices),
             json.dumps(payload['info']), json.dumps(view.keys.sinkhole_settings),
         ]
         needs_meta = False
@@ -4101,7 +4101,7 @@ class TerrainWindow(QMainWindow):
 
     def dem_upload_failed(self, path, message):
         name = Path(path).name
-        print(f'Terrain DEM upload ({name}): {message}', file=sys.stderr, flush=True)
+        print(f'YALE DEM upload ({name}): {message}', file=sys.stderr, flush=True)
         if self.dem_job is None and path == self.mesh_target():
             self.update_dem_panel()
         self.statusBar().showMessage('DEM upload failed. See terminal for details.', 5000)
@@ -4421,7 +4421,7 @@ def run_qt(args):
             try:
                 ensure_folder_settings(startup_folder, SETTINGS_PATH)
             except OSError as error:
-                print(f'Terrain: could not create {startup_folder / "settings.yaml"}: {error}', file=sys.stderr)
+                print(f'YALE: could not create {startup_folder / "settings.yaml"}: {error}', file=sys.stderr)
         content, source = load_folder_settings(SETTINGS_PATH, startup_folder, global_content=global_content)
     else:
         content, source = global_content, SETTINGS_PATH.name
@@ -4434,7 +4434,7 @@ def run_qt(args):
     QSurfaceFormat.setDefaultFormat(format)
     configure_linux_platform_theme()
     app = QApplication([sys.argv[0]])
-    app.setApplicationName('Terrain')
+    app.setApplicationName('YALE')
     app.setStyle('Fusion')
     palette = app.palette()
     for role, color in {
@@ -4446,7 +4446,7 @@ def run_qt(args):
     }.items():
         palette.setColor(role, QColor(color))
     app.setPalette(palette)
-    window = TerrainWindow(args, keys)
+    window = YaleWindow(args, keys)
     window.show()
     code = app.exec()
     window.close()

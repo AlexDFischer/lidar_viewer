@@ -13,9 +13,9 @@ import numpy as np
 import pdal
 
 import qt_viewer as qt
-from terrain.full_resolution import VERTEX
-from terrain.native_viewer import Camera, Renderer, SETTINGS_PATH, init_sdl
-from terrain.viewer_config import read_settings
+from yale.full_resolution import VERTEX
+from yale.native_viewer import Camera, Renderer, SETTINGS_PATH, init_sdl
+from yale.viewer_config import read_settings
 
 
 def timing(samples):
@@ -24,7 +24,7 @@ def timing(samples):
 
 def measure_catalog(keys, frames):
     print('Catalog update and overview paint (no GPU draw)')
-    view = qt.TerrainViewport(keys)
+    view = qt.YaleViewport(keys)
     overview = qt.TileOverview()
     overview.resize(300, 144)
     view.camera = Camera({'bounds': [-50, -50, -10, 50, 50, 10]}, 1.6)
@@ -67,15 +67,15 @@ def write_tiles(directory, points_per_tile):
 
 
 def measure_residency(app, keys, points_per_tile, frames):
-    with tempfile.TemporaryDirectory(prefix='terrain-residency-') as directory:
+    with tempfile.TemporaryDirectory(prefix='yale-residency-') as directory:
         root = Path(directory)
         write_tiles(root, points_per_tile)
         args = SimpleNamespace(tile=None, tile_dirs=[root], cache_dir=root/'cache', benchmark=None)
         sdl, gl_window, gl_context = init_sdl(True)
         renderer = Renderer(sdl.SDL_GL_GetProcAddress)
         print('Headless OpenGL renderer:', renderer.GetString(0x1f01).decode())
-        with patch.object(qt.TerrainWindow, 'check_context', lambda self: None):
-            window = qt.TerrainWindow(args, keys)
+        with patch.object(qt.YaleWindow, 'check_context', lambda self: None):
+            window = qt.YaleWindow(args, keys)
         view = window.viewport
         view.renderer = renderer
         window.show()

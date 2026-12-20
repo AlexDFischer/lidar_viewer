@@ -3,8 +3,8 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from terrain.spatial_tiles import Blocks
-from terrain.tile_scene import ScenePicker, TileBounds, tile_matrix
+from yale.spatial_tiles import Blocks
+from yale.tile_scene import ScenePicker, TileBounds, tile_matrix
 
 
 class TileSceneTests(unittest.TestCase):

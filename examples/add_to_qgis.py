@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add Terrain hillshade GeoTIFFs and/or sinkhole GeoJSON layers to a QGIS project."""
+"""Add YALE hillshade GeoTIFFs and/or sinkhole GeoJSON layers to a QGIS project."""
 import argparse
 import glob
 import os

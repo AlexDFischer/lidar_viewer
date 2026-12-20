@@ -11,11 +11,11 @@ from time import perf_counter
 
 import numpy as np
 
-from terrain.full_resolution import VERTEX, prepare
-from terrain.spatial_tiles import prepare_spatial
-from terrain.lidar_classes import PALETTE
-from terrain.las_header import point_cloud_path
-from terrain.viewer_config import default_folder, folder_cache, read_settings
+from yale.full_resolution import VERTEX, prepare
+from yale.spatial_tiles import prepare_spatial
+from yale.lidar_classes import PALETTE
+from yale.las_header import point_cloud_path
+from yale.viewer_config import default_folder, folder_cache, read_settings
 
 VIEWER_DIR = Path(__file__).resolve().parents[2]
 SETTINGS_PATH = VIEWER_DIR / 'settings.yaml'
@@ -49,7 +49,7 @@ def init_sdl(hidden):
     # Double buffer, 24-bit depth buffer, desktop OpenGL 2.1 or newer.
     for attribute, value in [(5, 1), (6, 24), (17, 2), (18, 1)]:
         sdl.SDL_GL_SetAttribute(attribute, value)
-    window = sdl.SDL_CreateWindow(b'Terrain | Full resolution', 0x2fff0000, 0x2fff0000,
+    window = sdl.SDL_CreateWindow(b'YALE | Full resolution', 0x2fff0000, 0x2fff0000,
                                   1280, 800, 0x02 | 0x20 | (0x08 if hidden else 0))
     context = sdl.SDL_GL_CreateContext(window) if window else None
     if not context:
@@ -913,10 +913,10 @@ def main():
             os.environ.setdefault('SDL_VIDEODRIVER', 'offscreen')
             run_offscreen_benchmark(args)
         else:
-            from terrain.qt_viewer import run_qt
+            from yale.qt_viewer import run_qt
             return run_qt(args)
     except (ValueError, OSError, RuntimeError) as error:
-        print(f'Terrain: {error}', file=sys.stderr)
+        print(f'YALE: {error}', file=sys.stderr)
         return 1
     return 0
 

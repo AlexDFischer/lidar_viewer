@@ -1,8 +1,8 @@
-# Terrain point-cloud viewer
+# YALE (Yet Another Lidar Explorer)
 
 ## Purpose and scope
 
-Terrain is a native Linux viewer for full-resolution USGS aerial LiDAR
+YALE (Yet Another Lidar Explorer) is a native Linux viewer for full-resolution USGS aerial LiDAR
 (`LAS` / `LAZ`). It supports local tile cataloging, multi-tile scenes,
 classification filtering, point picking, optional Google Maps satellite
 overlays, CPU terrain meshing, and free or AWS Requester Pays USGS
@@ -10,7 +10,7 @@ downloads.
 
 - Preserve original `LAS` / `LAZ` returns. Survey classifications such as
   ground, vegetation, and snow are useful optional features and viewer
-  filters, but they can be wrong. Terrain meshing uses geometry and
+  filters, but they can be wrong. Mesh generation uses geometry and
   colors the result from the classes afterward.
 - Cross-platform support is desirable, and Linux-only implementation
   choices are welcome when they materially improve speed, simplicity, or
@@ -26,21 +26,21 @@ downloads.
 | --- | --- |
 | [README.md](README.md) | User guide: installation, controls, satellite overlays, AWS downloads, configuration, caches, and benchmarks. |
 | [pixi.toml](pixi.toml), [pixi.lock](pixi.lock), [pyproject.toml](pyproject.toml) | Package metadata, tasks, and reproducible Linux Pixi environment (`PYTHONPATH` points to `src/`). |
-| [settings.yaml](settings.yaml), [src/terrain/viewer_config.py](src/terrain/viewer_config.py) | User settings and validation. Qt shortcut validation and display labels live in `ViewerSettings` in `src/terrain/qt_viewer.py`. |
-| [src/terrain/__main__.py](src/terrain/__main__.py), [src/terrain/native_viewer.py](src/terrain/native_viewer.py) | CLI (`python -m terrain`), perspective `Camera`, OpenGL `Renderer` and shaders, point and face buffers, benchmark, and SDL2 offscreen setup. |
-| [src/terrain/qt_viewer.py](src/terrain/qt_viewer.py) | Qt window, viewport, controls, tile catalog, neighbor loading, context menus, sidebar, and worker orchestration. Supports PyQt6 and PySide6. |
-| [src/terrain/las_header.py](src/terrain/las_header.py), [src/terrain/tile_worker.py](src/terrain/tile_worker.py) | `LAS` header and path handling. The PDAL worker catalogs headers and CRS, prepares tiles, and reads individual source records. |
-| [src/terrain/full_resolution.py](src/terrain/full_resolution.py), [src/terrain/spatial_tiles.py](src/terrain/spatial_tiles.py) | PDAL streaming, versioned packed 16-byte vertices, 32 × 32 spatial ordering, block bounds, culling, and source-row indices. |
-| [src/terrain/tile_scene.py](src/terrain/tile_scene.py), [src/terrain/minimap.py](src/terrain/minimap.py) | Tile neighborhood, per-tile matrix translation, cross-tile picking, and frustum geometry for the overview. |
-| [src/terrain/local_tiles.py](src/terrain/local_tiles.py) | SQLite index of local `LAS` / `LAZ` bounds, CRS, and file versions for lookup before remote discovery. |
-| [src/terrain/coordinates.py](src/terrain/coordinates.py), [src/terrain/gps_time.py](src/terrain/gps_time.py), [src/terrain/lidar_classes.py](src/terrain/lidar_classes.py) | PROJ transformations, point picking, LAS GPS time conversion, class labels, and palettes. |
-| [src/terrain/point_scan.py](src/terrain/point_scan.py), [rust_src/point_scan.rs](rust_src/point_scan.rs) | Screen-center distance scan for navigation scaling, using the compiled Rust kernel. |
-| [src/terrain/triangulation.py](src/terrain/triangulation.py), [rust_src/steep_faces.rs](rust_src/steep_faces.rs) | CPU mesh worker using SciPy Delaunay and nearest-neighbor spacing. Builds and caches triangle indices and face block bounds. |
-| [src/terrain/sinkholes.py](src/terrain/sinkholes.py), [src/terrain/sinkhole_colormaps.py](src/terrain/sinkhole_colormaps.py), [rust_src/fill_dem.rs](rust_src/fill_dem.rs) | Bare-earth DEM gridding, depression filling, sinkhole extraction, GeoTIFF/GeoJSON export, and QGIS integration. |
-| [src/terrain/native_kernel.py](src/terrain/native_kernel.py) | Loads compiled Rust kernels (`point_scan`, `steep_faces`, `fill_dem`) built from `rust_src/` into `.cache/` by Pixi tasks. |
-| [src/terrain/downloads.py](src/terrain/downloads.py), [src/terrain/aws_credentials.py](src/terrain/aws_credentials.py), [src/terrain/aws_lidar.py](src/terrain/aws_lidar.py) | Provider registry, background download worker, USGS TNMAccess client, AWS CLI credential resolution, and standard-library Requester Pays S3 backend with SigV4 and persistent SQLite usage ledger. |
-| [src/terrain/satellite.py](src/terrain/satellite.py) | Google Maps satellite tile provider, HTTP cache-header handling, and distance-based mosaic/patch planning. |
-| [src/terrain/benchmark_multitile.py](src/terrain/benchmark_multitile.py) | Offscreen SDL2 multi-tile benchmark for catalog selection, overview repaint, and 4-tile residency eviction. |
+| [settings.yaml](settings.yaml), [src/yale/viewer_config.py](src/yale/viewer_config.py) | User settings and validation. Qt shortcut validation and display labels live in `ViewerSettings` in `src/yale/qt_viewer.py`. |
+| [src/yale/__main__.py](src/yale/__main__.py), [src/yale/native_viewer.py](src/yale/native_viewer.py) | CLI (`python -m yale`), perspective `Camera`, OpenGL `Renderer` and shaders, point and face buffers, benchmark, and SDL2 offscreen setup. |
+| [src/yale/qt_viewer.py](src/yale/qt_viewer.py) | Qt window, viewport, controls, tile catalog, neighbor loading, context menus, sidebar, and worker orchestration. Supports PyQt6 and PySide6. |
+| [src/yale/las_header.py](src/yale/las_header.py), [src/yale/tile_worker.py](src/yale/tile_worker.py) | `LAS` header and path handling. The PDAL worker catalogs headers and CRS, prepares tiles, and reads individual source records. |
+| [src/yale/full_resolution.py](src/yale/full_resolution.py), [src/yale/spatial_tiles.py](src/yale/spatial_tiles.py) | PDAL streaming, versioned packed 16-byte vertices, 32 × 32 spatial ordering, block bounds, culling, and source-row indices. |
+| [src/yale/tile_scene.py](src/yale/tile_scene.py), [src/yale/minimap.py](src/yale/minimap.py) | Tile neighborhood, per-tile matrix translation, cross-tile picking, and frustum geometry for the overview. |
+| [src/yale/local_tiles.py](src/yale/local_tiles.py) | SQLite index of local `LAS` / `LAZ` bounds, CRS, and file versions for lookup before remote discovery. |
+| [src/yale/coordinates.py](src/yale/coordinates.py), [src/yale/gps_time.py](src/yale/gps_time.py), [src/yale/lidar_classes.py](src/yale/lidar_classes.py) | PROJ transformations, point picking, LAS GPS time conversion, class labels, and palettes. |
+| [src/yale/point_scan.py](src/yale/point_scan.py), [rust_src/point_scan.rs](rust_src/point_scan.rs) | Screen-center distance scan for navigation scaling, using the compiled Rust kernel. |
+| [src/yale/triangulation.py](src/yale/triangulation.py), [rust_src/steep_faces.rs](rust_src/steep_faces.rs) | CPU mesh worker using SciPy Delaunay and nearest-neighbor spacing. Builds and caches triangle indices and face block bounds. |
+| [src/yale/sinkholes.py](src/yale/sinkholes.py), [src/yale/sinkhole_colormaps.py](src/yale/sinkhole_colormaps.py), [rust_src/fill_dem.rs](rust_src/fill_dem.rs) | Bare-earth DEM gridding, depression filling, sinkhole extraction, GeoTIFF/GeoJSON export, and QGIS integration. |
+| [src/yale/native_kernel.py](src/yale/native_kernel.py) | Loads compiled Rust kernels (`point_scan`, `steep_faces`, `fill_dem`) built from `rust_src/` into `.cache/` by Pixi tasks. |
+| [src/yale/downloads.py](src/yale/downloads.py), [src/yale/aws_credentials.py](src/yale/aws_credentials.py), [src/yale/aws_lidar.py](src/yale/aws_lidar.py) | Provider registry, background download worker, USGS TNMAccess client, AWS CLI credential resolution, and standard-library Requester Pays S3 backend with SigV4 and persistent SQLite usage ledger. |
+| [src/yale/satellite.py](src/yale/satellite.py) | Google Maps satellite tile provider, HTTP cache-header handling, and distance-based mosaic/patch planning. |
+| [src/yale/benchmark_multitile.py](src/yale/benchmark_multitile.py) | Offscreen SDL2 multi-tile benchmark for catalog selection, overview repaint, and 4-tile residency eviction. |
 | [tests/](tests/) | Unit tests, including simulated HTTP download tests, fake S3 Requester Pays tests, satellite cache tests, and Qt navigation download tests. |
 
 ## Data flow and invariants
@@ -60,7 +60,7 @@ downloads.
    event loop. The default cache is `downloads/.cache/full-resolution/`.
    Cache keys identify the resolved source path, size, modification
    time, and schema version.
-3. **Draw.** `TerrainViewport` uploads a tile's spatially ordered
+3. **Draw.** `YaleViewport` uploads a tile's spatially ordered
    vertices into a VBO and shares the depth buffer across the tiles
    drawn in a frame. Each tile stores coordinates relative to its own
    origin; scene offsets translate those coordinates before projection.
@@ -103,7 +103,7 @@ Run these commands from this repository root:
 ```sh
 pixi install --locked
 pixi run --locked test-viewer
-pixi run --locked terrain -- --help
+pixi run --locked yale -- --help
 ```
 
 - Qt owns the normal desktop OpenGL context. SDL2 is used by the
@@ -134,8 +134,8 @@ pixi run --locked terrain -- --help
   reserve budget before every signed request.
 - The AWS panel in Download options uses the AWS CLI for console or
   Identity Center browser sign-in (`browser_command` refuses AWS config
-  or cache paths inside the Terrain repository). Only the selected
-  profile name is stored by Terrain. Resolve credentials on demand and
+  or cache paths inside the YALE repository). Only the selected
+  profile name is stored by YALE. Resolve credentials on demand and
   keep them in worker memory; the credential check worker reports the
   source and expiration only.
 - For AWS tests, use the fake opener in `tests/test_aws_lidar.py` and

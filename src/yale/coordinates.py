@@ -7,7 +7,7 @@ import sys
 
 import numpy as np
 
-from terrain.full_resolution import VERTEX
+from yale.full_resolution import VERTEX
 
 
 def parse_wgs84(text):

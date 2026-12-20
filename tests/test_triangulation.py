@@ -5,10 +5,10 @@ import unittest
 
 import numpy as np
 
-from terrain.full_resolution import HEADER_BYTES, VERTEX
-from terrain.spatial_tiles import prepare_spatial
-from terrain.triangulation import build_mesh, cached_mesh, edge_keys, grow_steep_faces, steep_face_kernel
-from terrain.viewer_config import MESH_DEFAULTS
+from yale.full_resolution import HEADER_BYTES, VERTEX
+from yale.spatial_tiles import prepare_spatial
+from yale.triangulation import build_mesh, cached_mesh, edge_keys, grow_steep_faces, steep_face_kernel
+from yale.viewer_config import MESH_DEFAULTS
 
 
 @unittest.skipUnless(find_spec('scipy'), 'SciPy is required for triangulation')

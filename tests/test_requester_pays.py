@@ -8,9 +8,9 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
-from terrain.aws_lidar import LidarS3, LimitError
-from terrain.aws_credentials import ResolvedCredentials
-from terrain.downloads import (
+from yale.aws_lidar import LidarS3, LimitError
+from yale.aws_credentials import ResolvedCredentials
+from yale.downloads import (
     FREE_PROVIDER, PAID_PROVIDER, DownloadError, DownloadTile, USGSRequesterPays,
     download_method, paid_estimate, paid_ledger, requester_pays_key, save_download_method,
 )

@@ -9,10 +9,10 @@ import numpy as np
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from terrain.downloads import FREE_PROVIDER, PAID_PROVIDER, PROVIDERS
-from terrain.qt_viewer import (
+from yale.downloads import FREE_PROVIDER, PAID_PROVIDER, PROVIDERS
+from yale.qt_viewer import (
     NavigationDownloads, QApplication, QDialog, QLabel, QTableWidget, QWidget,
-    TerrainWindow, format_distance_km, haversine_km, jump_distance_km, nearest_tile_xy,
+    YaleWindow, format_distance_km, haversine_km, jump_distance_km, nearest_tile_xy,
 )
 
 
@@ -214,7 +214,7 @@ class JumpDownloadTests(unittest.TestCase):
             captured['labels'] = [w.text() for w in dialog.findChildren(QLabel)]
             return QDialog.DialogCode.Rejected
 
-        with patch('terrain.qt_viewer.paid_cost_text', return_value='Estimated AWS charge: $0.01') as cost_fn, \
+        with patch('yale.qt_viewer.paid_cost_text', return_value='Estimated AWS charge: $0.01') as cost_fn, \
                 patch.object(QDialog, 'exec', fake_exec):
             self.nav.received({'tiles': [tile]})
             cost_fn.assert_called_once_with([tile])
@@ -329,15 +329,15 @@ class JumpDownloadTests(unittest.TestCase):
         dummy.scene_crs = None
         dummy.navigation_downloads = self.nav
         dummy.jump_waiting = dummy.pending_jump_lonlat = dummy.jump_future = None
-        dummy.cancel_point_jump = lambda: TerrainWindow.cancel_point_jump(dummy)
+        dummy.cancel_point_jump = lambda: YaleWindow.cancel_point_jump(dummy)
 
         with patch.object(self.nav, 'lookup_jump') as lookup_jump:
-            TerrainWindow.jump_to_point(dummy, '32.0822, -104.6850')
+            YaleWindow.jump_to_point(dummy, '32.0822, -104.6850')
             lookup_jump.assert_called_once_with('32.0822, -104.6850', -104.6850, 32.0822, None, None)
 
         dummy.loading = True
         with patch.object(self.nav, 'lookup_jump') as lookup_jump:
-            TerrainWindow.jump_to_point(dummy, '32.0822, -104.6850')
+            YaleWindow.jump_to_point(dummy, '32.0822, -104.6850')
             lookup_jump.assert_not_called()
         self.assertEqual(dummy.toasts[-1], 'Wait for the current tile to finish loading.')
 
@@ -354,12 +354,12 @@ class JumpDownloadTests(unittest.TestCase):
             {'path': path_b, 'srs': {'horizontal': 'EPSG:32613', 'vertical': ''}},
         ]
 
-        TerrainWindow.open_downloaded_tiles(dummy, entries, [], jump_lonlat=(-104.6850, 32.0822))
+        YaleWindow.open_downloaded_tiles(dummy, entries, [], jump_lonlat=(-104.6850, 32.0822))
         self.assertEqual(dummy.pending_catalog, entries)
         self.assertEqual(dummy.pending_jump_lonlat, (-104.6850, 32.0822))
         self.assertEqual(opened_anchors, [Path(path_a)])
 
-        TerrainWindow.open_downloaded_tiles(dummy, [], ['bad file'], jump_lonlat=(-104.6850, 32.0822))
+        YaleWindow.open_downloaded_tiles(dummy, [], ['bad file'], jump_lonlat=(-104.6850, 32.0822))
         self.assertEqual(dummy.toasts[-1], 'Downloaded tiles could not be opened.')
 
 

@@ -3,7 +3,7 @@ import unittest
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from terrain.qt_viewer import (
+from yale.qt_viewer import (
     DeferredViewportSplitter, QApplication, QEvent, QPointF, Qt, QWidget, ViewportContainer,
 )
 try:

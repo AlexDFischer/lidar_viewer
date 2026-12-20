@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-import terrain.aws_credentials as auth
+import yale.aws_credentials as auth
 
 
 class CredentialTests(unittest.TestCase):
@@ -72,5 +72,5 @@ class CredentialTests(unittest.TestCase):
             self.assertEqual(auth.browser_command('survey')[:4], ['/usr/bin/aws', 'login', '--region', 'us-east-1'])
             self.assertEqual(auth.browser_command('survey', True)[:3], ['/usr/bin/aws', 'sso', 'login'])
             with patch.dict(os.environ, {'AWS_LOGIN_CACHE_DIRECTORY': str(Path(auth.__file__).parent)}):
-                with self.assertRaisesRegex(auth.CredentialError, 'outside the Terrain repository'):
+                with self.assertRaisesRegex(auth.CredentialError, 'outside the YALE repository'):
                     auth.browser_command('survey')

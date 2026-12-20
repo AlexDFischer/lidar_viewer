@@ -18,8 +18,8 @@ from urllib.request import Request, urlopen
 
 import numpy as np
 
-from terrain.aws_credentials import config_directory, save_preference
-from terrain.coordinates import TileCoordinates
+from yale.aws_credentials import config_directory, save_preference
+from yale.coordinates import TileCoordinates
 
 GOOGLE_TILE_KEY = 'GOOGLE_MAPS_TILE_API_KEY'
 GOOGLE_XYZ = 'https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}'
@@ -474,7 +474,7 @@ def request_image_data(opener, request, cancel, service):
                 body = raw.decode('utf-8', errors='replace').strip()
         except Exception:
             pass
-        print(f'[Terrain satellite] {service} HTTP {error.code} {getattr(error, "reason", "")} '
+        print(f'[YALE satellite] {service} HTTP {error.code} {getattr(error, "reason", "")} '
               f'url={_redact_url(request.full_url)}' + (f'\n  body={body!r}' if body else ''),
               file=sys.stderr, flush=True)
         if error.code == 404:
@@ -485,7 +485,7 @@ def request_image_data(opener, request, cancel, service):
         details = f'{type(error).__name__}: {error!r}'
         if reason is not None:
             details += f' | reason={type(reason).__name__}: {reason!r}'
-        print(f'[Terrain satellite] {service} request failed url={_redact_url(request.full_url)}\n  {details}',
+        print(f'[YALE satellite] {service} request failed url={_redact_url(request.full_url)}\n  {details}',
               file=sys.stderr, flush=True)
         raise ValueError(f'Could not reach {service}.') from None
 

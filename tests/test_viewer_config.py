@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from terrain.viewer_config import (
+from yale.viewer_config import (
     SIDEBAR_SECTIONS, center_pick_backend, default_folder, dem_folder, ensure_folder_settings,
     folder_cache, hillshade_folder, load_folder_settings, merge_settings,
     mesh_settings, qgis_settings, read_settings, satellite_cache_tile_distances, sidebar_sections,
@@ -257,8 +257,8 @@ class ViewerConfigTests(unittest.TestCase):
 
     def test_open_folder_scaffolds_and_applies_project_settings(self):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-        from terrain.native_viewer import SETTINGS_PATH
-        from terrain.qt_viewer import QApplication, TerrainWindow, ViewerSettings
+        from yale.native_viewer import SETTINGS_PATH
+        from yale.qt_viewer import QApplication, YaleWindow, ViewerSettings
 
         app = QApplication.instance() or QApplication([])
         global_content = read_settings(SETTINGS_PATH)
@@ -290,8 +290,8 @@ class ViewerConfigTests(unittest.TestCase):
             (folder_bad / 'settings.yaml').write_text('point_size_px: 999\n', encoding='utf-8')
 
             args = SimpleNamespace(tile=None, tile_dirs=[folder_a], cache_dir=None, benchmark=None)
-            with patch.object(TerrainWindow, 'open_local_catalog'):
-                window = TerrainWindow(args, keys)
+            with patch.object(YaleWindow, 'open_local_catalog'):
+                window = YaleWindow(args, keys)
                 try:
                     # Opening folder_a creates a commented empty settings.yaml and uses global settings.
                     window.open_folder(folder_a)
@@ -322,7 +322,7 @@ class ViewerConfigTests(unittest.TestCase):
                                   window.sidebar.sections['navigation'])
 
                     # Opening a folder with invalid settings shows a copyable modal error dialog and keeps folder_b active.
-                    from terrain.qt_viewer import QMessageBox, Qt
+                    from yale.qt_viewer import QMessageBox, Qt
                     shown = []
 
                     def fake_exec(dialog):
@@ -347,7 +347,7 @@ class ViewerConfigTests(unittest.TestCase):
                     app.processEvents()
 
     def test_configure_linux_platform_theme(self):
-        from terrain.qt_viewer import configure_linux_platform_theme
+        from yale.qt_viewer import configure_linux_platform_theme
 
         with tempfile.TemporaryDirectory() as tmp:
             plugins_dir = Path(tmp)

@@ -16,10 +16,10 @@ import tempfile
 
 import numpy as np
 
-from terrain.full_resolution import VERTEX
-from terrain.native_kernel import load_kernel
-from terrain.spatial_tiles import GRID, block_ids
-from terrain.viewer_config import mesh_settings
+from yale.full_resolution import VERTEX
+from yale.native_kernel import load_kernel
+from yale.spatial_tiles import GRID, block_ids
+from yale.viewer_config import mesh_settings
 
 FACE = np.dtype(('<u4', 3))
 FACE_BATCH = 250_000
@@ -79,7 +79,7 @@ def steep_face_kernel():
     index = np.ctypeslib.ndpointer(dtype=np.intp, flags=('C_CONTIGUOUS', 'ALIGNED'))
     counts = np.ctypeslib.ndpointer(dtype=np.uint32, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
     mask = np.ctypeslib.ndpointer(dtype=np.bool_, flags=('C_CONTIGUOUS', 'ALIGNED', 'WRITEABLE'))
-    return load_kernel('steep_faces', 'terrain_grow_steep_faces_v1',
+    return load_kernel('steep_faces', 'yale_grow_steep_faces_v1',
                        [ctypes.c_size_t, index, index, index, index, index, counts, mask, mask, index])
 
 

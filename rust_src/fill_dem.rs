@@ -5,7 +5,7 @@ use core::mem::{offset_of, size_of};
 use core::slice;
 
 #[repr(C)]
-pub struct TerrainVertex {
+pub struct YaleVertex {
     x: f32,
     y: f32,
     z: f32,
@@ -15,8 +15,8 @@ pub struct TerrainVertex {
 }
 
 const _: () = assert!(
-    size_of::<TerrainVertex>() == 16 && offset_of!(TerrainVertex, classification) == 14,
-    "TerrainVertex must match the viewer's packed point cache"
+    size_of::<YaleVertex>() == 16 && offset_of!(YaleVertex, classification) == 14,
+    "YaleVertex must match the viewer's packed point cache"
 );
 
 #[inline(always)]
@@ -288,7 +288,7 @@ fn fill_dem_impl<I: GridIndex>(rows: usize, cols: usize, dem: &[f32], filled: &m
 /// # Safety
 /// `dem` and `filled` must be valid, non-overlapping buffers of length `rows * cols`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn terrain_fill_dem_v1(
+pub unsafe extern "C" fn yale_fill_dem_v1(
     rows: i64,
     cols: i64,
     dem: *const f32,
@@ -318,9 +318,9 @@ pub unsafe extern "C" fn terrain_fill_dem_v1(
 /// `points` must be valid for `count` elements, `keep_class` for 256 elements,
 /// and `dem_z`/`dem_cls` for `rows * cols` elements.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn terrain_rasterize_dem_1x1_v1(
+pub unsafe extern "C" fn yale_rasterize_dem_1x1_v1(
     count: i64,
-    points: *const TerrainVertex,
+    points: *const YaleVertex,
     keep_class: *const u8,
     rows: i64,
     cols: i64,
@@ -388,7 +388,7 @@ pub unsafe extern "C" fn terrain_rasterize_dem_1x1_v1(
 /// # Safety
 /// All grid pointers must be valid for `rows * cols` elements; `src_*` and `dem_*` must not alias.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn terrain_fill_empty_adj4_v1(
+pub unsafe extern "C" fn yale_fill_empty_adj4_v1(
     rows: i64,
     cols: i64,
     src_z: *const f32,
@@ -452,9 +452,9 @@ pub unsafe extern "C" fn terrain_fill_empty_adj4_v1(
 /// `points` must be valid for `count` elements, `keep_class` for 256 elements,
 /// and `dem_z`/`dem_cls` for `rows * cols` elements.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn terrain_rasterize_dem_v1(
+pub unsafe extern "C" fn yale_rasterize_dem_v1(
     count: i64,
-    points: *const TerrainVertex,
+    points: *const YaleVertex,
     keep_class: *const u8,
     rows: i64,
     cols: i64,

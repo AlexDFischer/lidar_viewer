@@ -1,4 +1,4 @@
-"""Schema-driven Qt settings dialog built from Pydantic TerrainSettings fields."""
+"""Schema-driven Qt settings dialog built from Pydantic YaleSettings fields."""
 from __future__ import annotations
 
 import copy
@@ -15,8 +15,8 @@ if find_spec('PySide6'):
     from PySide6.QtWidgets import (
         QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
         QFileDialog, QFrame, QGridLayout, QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit,
-        QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QStyle,
-        QVBoxLayout, QWidget,
+        QListWidget, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox,
+        QStackedWidget, QStyle, QVBoxLayout, QWidget,
     )
 elif find_spec('PyQt6'):
     from PyQt6.QtCore import QSignalBlocker, Qt, pyqtSignal as Signal
@@ -24,17 +24,17 @@ elif find_spec('PyQt6'):
     from PyQt6.QtWidgets import (
         QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
         QFileDialog, QFrame, QGridLayout, QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit,
-        QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QStyle,
-        QVBoxLayout, QWidget,
+        QListWidget, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox,
+        QStackedWidget, QStyle, QVBoxLayout, QWidget,
     )
 else:
     raise RuntimeError('Install PySide6 or PyQt6 to run the Qt viewer.')
 
-from terrain.lidar_classes import CLASSES, class_label
-from terrain.viewer_config import (
-    SIDEBAR_SECTIONS, SIDEBAR_SECTION_LABELS, SettingFieldSpec, TerrainSettings,
+from yale.lidar_classes import CLASSES, class_label
+from yale.viewer_config import (
+    SIDEBAR_SECTIONS, SIDEBAR_SECTION_LABELS, SettingFieldSpec, YaleSettings,
     delete_nested_value, folder_settings_template, format_validation_error, get_nested_value,
-    iter_setting_fields, merge_settings, overridden_paths, read_settings, set_nested_value,
+    grouped_setting_fields, merge_settings, overridden_paths, read_settings, set_nested_value,
     write_settings,
 )
 
@@ -620,7 +620,7 @@ class _SettingRow(QWidget):
 
 
 class SettingsDialog(QDialog):
-    """Scrollable settings dialog generated from TerrainSettings Pydantic fields."""
+    """Scrollable settings dialog generated from YaleSettings Pydantic fields."""
 
     settings_applied = Signal()
 
@@ -628,7 +628,7 @@ class SettingsDialog(QDialog):
                  shortcut_validator=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle('Settings')
-        self.resize(760, 680)
+        self.resize(900, 680)
         self.global_path = Path(global_path).resolve()
         self.project_folder = Path(project_folder).resolve() if project_folder is not None else None
         self.project_path = (
@@ -639,7 +639,7 @@ class SettingsDialog(QDialog):
         )
         self.shortcut_validator = shortcut_validator
 
-        self._global_defaults = TerrainSettings().model_dump()
+        self._global_defaults = YaleSettings().model_dump()
         self._global_data = merge_settings(self._global_defaults, read_settings(self.global_path))
         if self.project_path is not None and self.project_path.is_file():
             self._project_overrides = read_settings(self.project_path, allow_empty=True)
@@ -684,25 +684,50 @@ class SettingsDialog(QDialog):
         self.global_radio.toggled.connect(self._on_scope_toggled)
         self.project_radio.toggled.connect(self._on_scope_toggled)
 
-        # Single scrollable form generated from TerrainSettings fields (no section headings)
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        container = QWidget(scroll)
-        form_layout = QVBoxLayout(container)
-        form_layout.setContentsMargins(10, 6, 10, 10)
-        form_layout.setSpacing(2)
+        # Grouped settings body: group list on the left, scrollable page per group on the right.
+        body = QHBoxLayout()
+        body.setSpacing(8)
 
-        for spec in iter_setting_fields(TerrainSettings):
-            editor = _create_editor(spec, self._active_base_dir, parent=container)
-            row = _SettingRow(spec, editor, parent=container)
-            editor.changed.connect(lambda p=spec.path: self._on_field_changed(p))
-            row.reset_button.clicked.connect(lambda _c=False, p=spec.path: self._reset_project_override(p))
-            self.rows[spec.path] = row
-            form_layout.addWidget(row)
+        self.group_list = QListWidget(self)
+        self.group_list.setFixedWidth(190)
+        self.group_list.setSpacing(2)
+        body.addWidget(self.group_list)
 
-        form_layout.addStretch()
-        scroll.setWidget(container)
-        root.addWidget(scroll, 1)
+        self.group_stack = QStackedWidget(self)
+        self.group_names: list[str] = []
+
+        for group_name, specs in grouped_setting_fields(YaleSettings):
+            self.group_names.append(group_name)
+            self.group_list.addItem(group_name)
+
+            scroll = QScrollArea(self.group_stack)
+            scroll.setWidgetResizable(True)
+            container = QWidget(scroll)
+            form_layout = QVBoxLayout(container)
+            form_layout.setContentsMargins(10, 6, 10, 10)
+            form_layout.setSpacing(2)
+
+            group_header = QLabel(f'<h3 style="margin: 0 0 4px 0;">{group_name}</h3>', container)
+            form_layout.addWidget(group_header)
+
+            for spec in specs:
+                editor = _create_editor(spec, self._active_base_dir, parent=container)
+                row = _SettingRow(spec, editor, parent=container)
+                editor.changed.connect(lambda p=spec.path: self._on_field_changed(p))
+                row.reset_button.clicked.connect(lambda _c=False, p=spec.path: self._reset_project_override(p))
+                self.rows[spec.path] = row
+                form_layout.addWidget(row)
+
+            form_layout.addStretch()
+            scroll.setWidget(container)
+            self.group_stack.addWidget(scroll)
+
+        self.group_list.currentRowChanged.connect(self.group_stack.setCurrentIndex)
+        if self.group_names:
+            self.group_list.setCurrentRow(0)
+
+        body.addWidget(self.group_stack, 1)
+        root.addLayout(body, 1)
 
         # Error display banner
         self.error_label = QLabel(self)
@@ -732,6 +757,21 @@ class SettingsDialog(QDialog):
     @property
     def scope(self) -> str:
         return self._scope
+
+    @property
+    def current_group(self) -> str | None:
+        idx = self.group_list.currentRow()
+        if 0 <= idx < len(self.group_names):
+            return self.group_names[idx]
+        return None
+
+    def select_group(self, group_name: str) -> bool:
+        try:
+            idx = self.group_names.index(group_name)
+        except ValueError:
+            return False
+        self.group_list.setCurrentRow(idx)
+        return True
 
     def set_scope(self, scope: str) -> None:
         if scope == 'project' and self.project_path is not None:
@@ -825,19 +865,35 @@ class SettingsDialog(QDialog):
         self._refresh_ui()
         self.error_label.hide()
 
+    def _select_group_for_error(self, error: ValidationError) -> None:
+        for item in error.errors():
+            loc = '.'.join(str(part) for part in item.get('loc', ()))
+            if not loc:
+                continue
+            if loc in self.rows:
+                self.select_group(self.rows[loc].spec.group)
+                return
+            prefix = f'{loc}.'
+            for path, row in self.rows.items():
+                if path.startswith(prefix):
+                    self.select_group(row.spec.group)
+                    return
+
     def validate_and_save(self) -> bool:
         try:
-            global_model = TerrainSettings.model_validate(self._global_data)
+            global_model = YaleSettings.model_validate(self._global_data)
         except ValidationError as error:
+            self._select_group_for_error(error)
             self._show_error(format_validation_error(error, self.global_path.name))
             return False
 
         global_dump = global_model.model_dump()
         merged_candidate = merge_settings(global_dump, self._project_overrides)
         try:
-            merged_model = TerrainSettings.model_validate(merged_candidate)
+            merged_model = YaleSettings.model_validate(merged_candidate)
         except ValidationError as error:
             label = str(self.project_path) if self.project_path is not None else self.global_path.name
+            self._select_group_for_error(error)
             self._show_error(format_validation_error(error, label))
             return False
 
@@ -855,7 +911,7 @@ class SettingsDialog(QDialog):
             if self.project_path is not None:
                 if self._project_overrides:
                     header = (
-                        '# Project-specific Terrain settings for this folder.\n'
+                        '# Project-specific YALE settings for this folder.\n'
                         '# Overrides global defaults in:\n'
                         f'#   {self.global_path}'
                     )

@@ -1,40 +1,40 @@
-# Terrain point-cloud viewer
+# YALE (Yet Another Lidar Explorer)
 
-Terrain is a native Linux viewer for full-resolution LAS and LAZ. Use it
+YALE (Yet Another Lidar Explorer) is a native Linux viewer for full-resolution LAS and LAZ. Use it
 to inspect aerial LiDAR, compare classifications, and view point clouds
 as shaded terrain meshes.
 
 ## Install and open files
 
-Install Pixi, put a LAS or LAZ file where Terrain can read it, and run
+Install Pixi, put a LAS or LAZ file where YALE can read it, and run
 from the repository root. See the [Pixi installation page](https://pixi.prefix.dev/latest/installation/).
 
 ```sh
 pixi install --locked
-pixi run --locked terrain
+pixi run --locked yale
 ```
 
-Terrain catalogs LAS/LAZ files in the startup folder, `downloads/` by
+YALE catalogs LAS/LAZ files in the startup folder, `downloads/` by
 default. Set `default_folder` in [settings.yaml](settings.yaml) to change it.
 Relative paths are resolved from the repository root. It opens the largest group sharing a coordinate
 reference system and reports how many other tiles were found. Tiles
-outside that group can be opened separately. Terrain reads the catalog's
+outside that group can be opened separately. YALE reads the catalog's
 headers on startup and loads full-resolution points as needed near the
 camera. You can also pass a single file explicitly.
 
 ```sh
-pixi run --locked terrain /path/to/tile.laz
+pixi run --locked yale /path/to/tile.laz
 ```
 
 Use **File → Open folder** to switch projects for the current session.
-Terrain opens the selected folder’s catalog, saves downloads in that folder,
+YALE opens the selected folder’s catalog, saves downloads in that folder,
 and stores its generated files in `.cache/full-resolution/` inside it.
 Use `--tile-dir` to choose one or more source folders at startup. The first
 folder holds downloads and caches by default. Use `--cache-dir` to choose
 a different cache location at startup.
 
 ```sh
-pixi run --locked terrain -- --tile-dir /path/to/project/tiles --cache-dir /path/to/project/cache
+pixi run --locked yale -- --tile-dir /path/to/project/tiles --cache-dir /path/to/project/cache
 ```
 
 If the catalog is empty, select or download a local tile from the window.
@@ -57,25 +57,25 @@ view and the reference width for the multi-tile drawing limits.
    Opening together requires compatible coordinate reference systems.
 
 Search and transfers run in the background and can be cancelled.
-Terrain reuses valid local files where possible, verifies download sizes
+YALE reuses valid local files where possible, verifies download sizes
 when available, and preserves completed files if another transfer fails.
-For a broad search, reduce the search distance if Terrain reports that
+For a broad search, reduce the search distance if YALE reports that
 the result list is incomplete. The free method uses the [USGS TNMAccess API](https://www.usgs.gov/faqs/there-api-accessing-national-map-data).
 
 When you move the camera horizontally beyond all open tile bounds,
-Terrain first looks for a local LAS or LAZ tile covering its new position.
+YALE first looks for a local LAS or LAZ tile covering its new position.
 It searches the open folder and directories of explicitly opened tiles.
 A compatible local file joins the scene
-without a prompt or network request. Terrain reads headers in the background
+without a prompt or network request. YALE reads headers in the background
 and reuses their bounds until the source files change.
 The index lives at `.cache/full-resolution/local-tiles.sqlite3` inside the open folder.
 Use a different `--cache-dir` to keep a separate index.
 
-If there is no matching local file, Terrain checks the selected download
+If there is no matching local file, YALE checks the selected download
 method. The **Download tile?**
 dialog lists the filenames, source, and sizes when available. When
 multiple tiles cover the position, all start checked. Uncheck any you want
-to skip. Press **Enter** for **Yes** or **Esc** for **No**. Terrain adds compatible downloads to
+to skip. Press **Enter** for **Yes** or **Esc** for **No**. YALE adds compatible downloads to
 the current scene and keeps the camera in place. A tile with a different
 coordinate reference system is saved to disk and can be opened separately.
 
@@ -92,26 +92,26 @@ role with read access to `usgs-lidar` in `us-west-2`. See the
   when set, and defaults to `us-east-1`. See the [AWS CLI console sign-in guide](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html).
 - For **IAM Identity Center**, configure the profile in a terminal with
   `aws configure sso --profile lidar-viewer`, then select that profile
-  and sign in through Terrain. See the [AWS CLI IAM Identity Center guide](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html).
+  and sign in through YALE. See the [AWS CLI IAM Identity Center guide](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html).
 - To use an existing profile, enter its name and select **Use credentials**.
   A complete `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` pair takes
   precedence, with `AWS_SESSION_TOKEN` when required. `AWS_PROFILE`
   overrides the saved profile choice when using profiles.
 
-Terrain stores only the selected profile name in
+YALE stores only the selected profile name in
 `~/.config/lidar_viewer/aws-profile.json` or under `$XDG_CONFIG_HOME`
 when set. The AWS CLI manages temporary credentials and refresh tokens
 in its own cache. Checking the credential source sends no S3 requests.
 
 Geographic searches, including those triggered by navigation, use the public
-USGS catalog to find tiles and estimate sizes. In paid mode, Terrain maps
+USGS catalog to find tiles and estimate sizes. In paid mode, YALE maps
 recognized project links with known sizes to S3. If the catalog is unavailable
 or a project link does not match its S3 layout, paste the exact LAZ key or
 `s3://usgs-lidar/Projects/…/tile.laz` into **Exact S3 object key**, set the
 maximum transfer size, and click **Add to list**.
 
 The paid confirmation shows the estimated charge for the checked tiles,
-including size checks. After approval Terrain first checks the full catalog
+including size checks. After approval YALE first checks the full catalog
 project path, including the LAZ directory. On HTTP 404 it can check up to two
 shorter keys. It downloads the file if its size fits the approved maximum and
 the ledger allows the GET request. The usage ledger at
@@ -122,12 +122,12 @@ actual charges. See [AWS Requester Pays](https://docs.aws.amazon.com/AmazonS3/la
 
 ### Capture download errors
 
-Launch Terrain from a terminal to see the full text of download errors,
+Launch YALE from a terminal to see the full text of download errors,
 including the S3 keys it checked. To save the terminal output as well,
 run this from the repository root.
 
 ```sh
-pixi run --locked terrain 2>&1 | tee /tmp/terrain.log
+pixi run --locked yale 2>&1 | tee /tmp/yale.log
 ```
 
 ### What Pixi installs
@@ -142,13 +142,13 @@ pixi run --locked terrain 2>&1 | tee /tmp/terrain.log
 
 Pixi manages the Conda packages directly. A separate Conda installation
 or `.venv/` is unnecessary.
-The `terrain` task shares one environment across the desktop app, LAZ
+The `yale` task shares one environment across the desktop app, LAZ
 worker, and triangulation worker. The offscreen benchmark uses SDL2 for
 its OpenGL context.
 
 ### Manual environments
 
-To run without Pixi, set `PYTHONPATH=src` and launch `python -m terrain`
+To run without Pixi, set `PYTHONPATH=src` and launch `python -m yale`
 from a Python environment with NumPy, PyYAML, PyQt6 or PySide6, SciPy,
 PROJ, PDAL, and compatible OpenGL libraries (plus SDL2 for offscreen
 benchmarks). To use a separate Python interpreter for the PDAL data
@@ -167,7 +167,7 @@ worker, set `POINT_CLOUD_PDAL_PYTHON` to that interpreter's path.
 | Left-click, **Ctrl+C** | Select a point, then copy its coordinates when available. The Selected point panel also has a copy button. |
 | **Ctrl+K** | Focus the **Jump to point** box. |
 | **C**, **Shift+G**, **P** | Cycle coloring, toggle ground only, or cycle the 1, 2, and 3 pixel point diameters. |
-| **Ctrl+F**, **Esc** | Toggle faces across the scene, or close Terrain. |
+| **Ctrl+F**, **Esc** | Toggle faces across the scene, or close YALE. |
 
 The view has a fixed 90° horizontal field of view. Move closer or farther
 away to change how large the terrain appears. Translation speed scales
@@ -186,7 +186,7 @@ The FPS readout counts presented terrain frames and shows **Idle** when
 redrawing stops.
 
 In a multi-tile scene, tiles overlapping a one-tile-wide square around
-the camera are eligible for drawing, up to four at a time. Terrain clips
+the camera are eligible for drawing, up to four at a time. YALE clips
 the displayed area beyond one tile width horizontally from the camera.
 It loads nearby tiles as you move and releases distant GPU buffers.
 Right-click a single tile to see its filename above its actions. Where
@@ -216,7 +216,7 @@ and can contain errors. Class names follow the [ASPRS LAS 1.4 specification](htt
   vertical datum and units. A usable horizontal CRS and PROJ are required
   for WGS 84 output.
 - In **Jump to point**, enter WGS 84 latitude and longitude separated by a
-  comma, then press Enter. Terrain finds the closest return horizontally
+  comma, then press Enter. YALE finds the closest return horizontally
   within an opened tile and moves the camera to center it. It keeps the
   viewing angles and the distance to the previous center point. If the view
   has no visible returns, it uses the distance to the camera's reference
@@ -232,10 +232,10 @@ and can contain errors. Class names follow the [ASPRS LAS 1.4 specification](htt
 
 ### Settings
 
-Edit [settings.yaml](settings.yaml) for global defaults (restart Terrain to
+Edit [settings.yaml](settings.yaml) for global defaults (restart YALE to
 apply changes). Each project folder can also have its own `settings.yaml`
 that overrides only the settings you want to change for that folder. When
-Terrain opens a project folder without a `settings.yaml`, it creates an
+YALE opens a project folder without a `settings.yaml`, it creates an
 empty one with a comment pointing to the global [settings.yaml](settings.yaml).
 
 - `keys` maps actions to a quoted key or chord such as `"J"` or `"Ctrl+O"`.
@@ -247,7 +247,7 @@ empty one with a comment pointing to the global [settings.yaml](settings.yaml).
 - `selection_radius_px` sets the maximum screen distance for a click
   selection. `navigation_center_radius_px` sets the radius for choosing a
   center return by camera distance. Both default to 10 pixels.
-- `center_pick_backend` defaults to `auto`. On Linux, Terrain uses a cached
+- `center_pick_backend` defaults to `auto`. On Linux, YALE uses a cached
   compiled Rust center picker built into `.cache/` by `pixi run build-kernels`,
   and falls back to Python/NumPy if the library is unavailable. Set
   `center_pick_backend: python` to use the Python/NumPy picker. Cursor and
@@ -255,7 +255,7 @@ empty one with a comment pointing to the global [settings.yaml](settings.yaml).
 - `class_colors` accepts quoted `"#RRGGBB"` colors for LAS class codes
   0–255. Omitted codes use fallback colors.
 - `dem_folder` (optional, unset by default; intended mainly for per-project
-  `settings.yaml` files) sets a directory where Terrain also exports
+  `settings.yaml` files) sets a directory where YALE also exports
   georeferenced Float32 GeoTIFF (`.tif`) DEMs when building DEMs, e.g. for
   tools like QGIS. Relative paths are resolved from the `settings.yaml`
   file's directory.
@@ -273,10 +273,10 @@ the main view. The sidebar shows progress for one build at a time.
 to four or the available logical core count, whichever is smaller.
 Changing worker count preserves cache reuse.
 
-Terrain uses an optional C kernel for the steep-face frontier, which
+YALE uses an optional C kernel for the steep-face frontier, which
 accepts candidate triangles in priority order and tracks edge usage.
 The first build that needs the kernel can compile it with the system C
-compiler. Terrain uses the Python frontier if the kernel is unavailable.
+compiler. YALE uses the Python frontier if the kernel is unavailable.
 Run `./build-kernel.sh steep_faces` to compile it manually.
 The triangulation worker accepts `--frontier-backend python` for
 comparison on an uncached build. Both backends use the same mesh cache.
@@ -288,7 +288,7 @@ vertices. If all three classes differ, the least frequent class in that tile
 wins, with ties going to the lower class code. Point inspection continues
 to use the source LAS/LAZ records.
 
-Terrain builds a Delaunay triangulation in XY using geometry. Where
+YALE builds a Delaunay triangulation in XY using geometry. Where
 identical XY positions have different elevations, it keeps the lowest
 return for meshing. The mesh is a terrain surface with a single height per
 XY position. Use the point view to inspect vertically stacked returns,
@@ -320,22 +320,22 @@ and can change independently of the documented API.
 
 For the documented [Google Map Tiles API](https://developers.google.com/maps/documentation/tile/satellite),
 choose **File → Google Maps satellite view download options**, select
-**Google Map Tiles API (paid, API key)**, and enter your API key. Terrain
+**Google Map Tiles API (paid, API key)**, and enter your API key. YALE
 then uses that API and shows its provider credits. API tile requests can
 count toward Google Cloud billing.
 
 - **Saved API key location:** Saving options in the dialog writes your
   selection and API key to `~/.config/lidar_viewer/satellite-options.json`
   (or `$XDG_CONFIG_HOME/lidar_viewer/satellite-options.json` when
-  `XDG_CONFIG_HOME` is an absolute path). Terrain creates the config
+  `XDG_CONFIG_HOME` is an absolute path). YALE creates the config
   directory with mode `0700` and writes the file with mode `0600` on Linux.
 - **Environment variable option:** To avoid storing the API key on disk,
-  set `GOOGLE_MAPS_TILE_API_KEY` before launching Terrain. When set,
+  set `GOOGLE_MAPS_TILE_API_KEY` before launching YALE. When set,
   `GOOGLE_MAPS_TILE_API_KEY` takes precedence over any saved key (and
   defaults the satellite provider to the Google Map Tiles API if no method
   has been saved).
 
-Terrain layers a full-tile base mosaic with finer distance-based zoom
+YALE layers a full-tile base mosaic with finer distance-based zoom
 patches (up to zoom 21) near the camera's focus point, requesting at most
 16 image tiles per layer. Decoded tiles are cached in memory up to
 `satellite_cache_tile_distances` tile-edge lengths from the camera
@@ -346,7 +346,7 @@ classification colors.
 
 ## Files, caches, and disk space
 
-The open folder holds the LAS/LAZ originals. Terrain stores derived files
+The open folder holds the LAS/LAZ originals. YALE stores derived files
 under `.cache/full-resolution/` inside it, so the default path is
 `downloads/.cache/full-resolution/`. Use `--cache-dir /path/to/cache`
 to override that location at startup.
@@ -361,16 +361,16 @@ to override that location at startup.
 For 40.9 million points, the two vertex files and source-record mapping
 together take about 1.47 GB before mesh files. The cache names are hashes.
 Moving or replacing a source file can produce a new set of entries.
-To reclaim space, close Terrain and remove the cache files for the unused
-tile or the entire cache directory. Terrain rebuilds them from LAS/LAZ
+To reclaim space, close YALE and remove the cache files for the unused
+tile or the entire cache directory. YALE rebuilds them from LAS/LAZ
 when needed. Keep the source files and any local labels you care about.
 
 ## Benchmarks and tests
 
 ```sh
-pixi run --locked terrain -- /path/to/tile.laz --prepare-only
-pixi run --locked terrain -- /path/to/tile.laz --benchmark 30
-pixi run --locked terrain -- /path/to/tile.laz --offscreen --benchmark 5
+pixi run --locked yale -- /path/to/tile.laz --prepare-only
+pixi run --locked yale -- /path/to/tile.laz --benchmark 30
+pixi run --locked yale -- /path/to/tile.laz --offscreen --benchmark 5
 pixi run --locked test-viewer
 ```
 
@@ -391,7 +391,7 @@ the initial tile's memory mappings are released when the camera leaves.
 It also times the first approach and the warm revisit to the same corner.
 
 ```sh
-pixi run --locked python -m terrain.benchmark_multitile --frames 35 --points-per-tile 300000
+pixi run --locked python -m yale.benchmark_multitile --frames 35 --points-per-tile 300000
 ```
 
 Use `--catalog-only` to skip OpenGL and tile generation. The full run uses

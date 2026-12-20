@@ -7,11 +7,11 @@ import sys
 
 import pdal
 
-from terrain.full_resolution import prepare
-from terrain.gps_time import format_gps_time
-from terrain.las_header import header, point_cloud_path, source_version
-from terrain.local_tiles import catalog_local_tiles
-from terrain.spatial_tiles import prepare_spatial
+from yale.full_resolution import prepare
+from yale.gps_time import format_gps_time
+from yale.las_header import header, point_cloud_path, source_version
+from yale.local_tiles import catalog_local_tiles
+from yale.spatial_tiles import prepare_spatial
 
 
 def send(**message):

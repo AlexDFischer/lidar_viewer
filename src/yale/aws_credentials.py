@@ -1,4 +1,4 @@
-"""Resolve AWS credentials for Terrain without writing keys or tokens."""
+"""Resolve AWS credentials for YALE without writing keys or tokens."""
 import argparse
 from dataclasses import dataclass, field
 import json
@@ -58,7 +58,7 @@ def selected_profile(preferred=None):
     except FileNotFoundError:
         return 'lidar-viewer'
     except (OSError, ValueError, KeyError, TypeError):
-        raise CredentialError('Could not read the saved Terrain AWS profile.') from None
+        raise CredentialError('Could not read the saved YALE AWS profile.') from None
 
 
 def save_profile(profile):
@@ -109,7 +109,7 @@ def browser_command(profile, identity_center=False):
     cache = (aws_dir / 'sso/cache' if identity_center else
              Path(os.environ.get('AWS_LOGIN_CACHE_DIRECTORY') or aws_dir / 'login/cache').expanduser())
     if any(path.resolve().is_relative_to(repo) for path in (config, cache)):
-        raise CredentialError('Choose AWS config and cache locations outside the Terrain repository before signing in.')
+        raise CredentialError('Choose AWS config and cache locations outside the YALE repository before signing in.')
     region = os.environ.get('AWS_REGION') or os.environ.get('AWS_DEFAULT_REGION') or 'us-east-1'
     operation = ['sso', 'login'] if identity_center else ['login', '--region', region]
     return [aws_cli(), *operation, '--profile', profile, '--no-cli-pager']
@@ -140,7 +140,7 @@ def resolve_credentials(profile=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Check Terrain’s AWS credential source without printing keys.')
+    parser = argparse.ArgumentParser(description='Check YALE’s AWS credential source without printing keys.')
     parser.add_argument('--profile')
     parser.add_argument('--save-profile', action='store_true')
     args = parser.parse_args()

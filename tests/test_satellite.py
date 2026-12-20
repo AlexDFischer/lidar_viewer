@@ -14,7 +14,7 @@ from urllib.request import Request
 
 import numpy as np
 
-from terrain.satellite import (
+from yale.satellite import (
     GOOGLE_TILE_KEY, GoogleSatellite, GoogleXYZ, MAX_ATLAS_TILES, MAX_ZOOM, SatelliteCache,
     SatelliteTexture, TILE_SIZE, TileNotFoundError, _HTTPSPool, assemble_atlas,
     parse_cache_headers, plan_atlas, plan_for_tile, satellite_options, save_satellite_options,

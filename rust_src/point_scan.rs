@@ -47,7 +47,7 @@ fn project(xyz: &[f32; 3], matrix: &[f32; 16], col: usize) -> f32 {
 /// - `query` must be a valid, aligned pointer to a `PickQuery`.
 /// - `rank` must be valid for writes of 2 `f64` elements.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn terrain_scan_center_v1(
+pub unsafe extern "C" fn yale_scan_center_v1(
     points: *const Vertex,
     count: usize,
     query: *const PickQuery,

@@ -5,8 +5,8 @@ import sys
 
 import numpy as np
 
-from terrain.full_resolution import VERTEX
-from terrain.native_kernel import load_kernel
+from yale.full_resolution import VERTEX
+from yale.native_kernel import load_kernel
 
 
 class PickQuery(C.Structure):
@@ -24,7 +24,7 @@ class PickQuery(C.Structure):
 def load_center_scan():
     if sys.byteorder != 'little' or VERTEX.itemsize != 16 or VERTEX.fields['classification'][1] != 14:
         return None
-    scan = load_kernel('point_scan', 'terrain_scan_center_v1',
+    scan = load_kernel('point_scan', 'yale_scan_center_v1',
                        [C.c_void_p, C.c_size_t, C.POINTER(PickQuery), C.POINTER(C.c_double)],
                        C.c_size_t)
     return None if scan is None else partial(CenterScan.create, scan)
