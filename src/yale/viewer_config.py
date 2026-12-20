@@ -34,7 +34,7 @@ SIDEBAR_SECTION_LABELS = {
     'navigation': 'Navigation',
 }
 
-MESH_DEFAULTS = {'max_edge_length': 2., 'edge_spacing_ratio': 1.8, 'spacing_neighbors': 6}
+MESH_DEFAULTS = {'max_edge_length': 2., 'edge_spacing_ratio': 20., 'spacing_neighbors': 6}
 SINKHOLE_COLORMAPS = (
     'rainbow_4_reverse', 'gist_rainbow', 'viridis_reverse',
     'plasma_reverse', 'spring_reverse', 'winter_reverse', 'cool',
@@ -290,7 +290,7 @@ class TriangulationSettings(BaseModel):
         json_schema_extra={'step': 0.5, 'decimals': 3},
     )
     edge_spacing_ratio: float = Field(
-        default=1.8,
+        default=20.0,
         ge=1.0,
         title='Triangulation edge spacing ratio',
         description=(
@@ -825,7 +825,7 @@ def ensure_folder_settings(folder, global_settings_path):
     return path
 
 
-def read_settings(path, *, allow_empty=False):
+def read_settings(path, *, allow_empty=True):
     import yaml
 
     path = Path(path)

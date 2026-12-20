@@ -14,8 +14,16 @@ import tomllib
 
 
 KERNELS = ('point_scan', 'steep_faces', 'fill_dem')
-ROOT_FILES = ('pyproject.toml', 'pixi.toml', 'pixi.lock', 'settings.yaml', 'README.md')
+ROOT_FILES = ('pyproject.toml', 'pixi.toml', 'pixi.lock', 'settings.yaml', 'README.md', 'install.sh')
 LINUX_RPATH = '$ORIGIN/../.pixi/envs/default/lib'
+EXAMPLE_SETTINGS_HEADER = (
+    '# Example YALE settings file showing all default values.\n'
+    '#\n'
+    '# This file is NOT loaded by YALE. To override defaults globally, edit\n'
+    '# settings.yaml in this directory (or edit per-project overrides in a\n'
+    "# project folder's settings.yaml). You can also edit settings in the\n"
+    '# viewer via File > Settings.'
+)
 
 
 def repo_root():
@@ -78,6 +86,15 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def write_example_settings(root, destination):
+    src_path = str(root / 'src')
+    if src_path not in sys.path:
+        sys.path.insert(0, src_path)
+    from yale.viewer_config import YaleSettings, write_settings
+
+    write_settings(destination, YaleSettings().model_dump(), header_comment=EXAMPLE_SETTINGS_HEADER)
+
+
 def build_release(
     root=None,
     output_dir=None,
@@ -110,6 +127,7 @@ def build_release(
         raise RuntimeError(f'Missing required release file(s): {", ".join(missing_files)}')
 
     relpaths = [*required, *collect_source_files(root), *kernel_relpaths]
+    generated = [Path('example_settings.yaml')]
 
     with tempfile.TemporaryDirectory() as staging_dir:
         staging_root = Path(staging_dir) / release_name
@@ -119,20 +137,23 @@ def build_release(
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
 
-        launcher = staging_root / 'bin' / 'yale'
-        launcher.chmod(0o755)
+        write_example_settings(root, staging_root / 'example_settings.yaml')
+
+        (staging_root / 'bin' / 'yale').chmod(0o755)
+        (staging_root / 'install.sh').chmod(0o755)
 
         if fix_rpath and kernel_ext == '.so':
             for rel in kernel_relpaths:
                 rewrite_linux_rpath(staging_root / rel)
 
+        all_relpaths = sorted([*relpaths, *generated])
         with tarfile.open(archive_path, 'w:gz') as tar:
-            for rel in sorted(relpaths):
+            for rel in all_relpaths:
                 tar.add(staging_root / rel, arcname=f'{release_name}/{rel.as_posix()}')
 
     digest = sha256_file(archive_path)
     checksum_path.write_text(f'{digest}  {archive_path.name}\n', encoding='utf-8')
-    return archive_path, checksum_path, digest, len(relpaths)
+    return archive_path, checksum_path, digest, len(all_relpaths)
 
 
 def main(argv=None):

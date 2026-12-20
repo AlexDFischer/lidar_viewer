@@ -103,7 +103,7 @@ class ViewerConfigTests(unittest.TestCase):
 
     def test_triangulation_thresholds(self):
         settings = mesh_settings({'triangulation': {'max_edge_length': 1}}, 'settings.yaml')
-        self.assertEqual(settings, {'max_edge_length': 1., 'edge_spacing_ratio': 1.8, 'spacing_neighbors': 6})
+        self.assertEqual(settings, {'max_edge_length': 1., 'edge_spacing_ratio': 20., 'spacing_neighbors': 6})
         for value in ({'max_edge_length': 0}, {'edge_spacing_ratio': .5}, {'spacing_neighbors': True}):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'triangulation'):
                 mesh_settings({'triangulation': value}, 'settings.yaml')

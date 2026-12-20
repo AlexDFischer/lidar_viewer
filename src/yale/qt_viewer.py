@@ -75,8 +75,8 @@ from yale.sinkholes import build_dem_mesh, cached_dem, dem_path, load_dem_data
 from yale.tile_scene import ScenePicker, TileBounds, tile_contains_xy, tile_extents, tile_matrix
 from yale.triangulation import available_cores, cached_mesh, mesh_path
 from yale.viewer_config import (
-    center_pick_backend, default_folder, dem_folder, ensure_folder_settings, folder_cache,
-    hillshade_folder, load_folder_settings, mesh_settings, qgis_settings,
+    KeyBindingsSettings, center_pick_backend, default_folder, dem_folder, ensure_folder_settings,
+    folder_cache, hillshade_folder, load_folder_settings, mesh_settings, qgis_settings,
     read_settings, satellite_cache_tile_distances, sidebar_sections, sinkhole_settings,
     sinkholes_folder,
 )
@@ -139,20 +139,17 @@ class ViewerSettings:
 
     @classmethod
     def validate_shortcuts(cls, content, label):
-        settings = content.get('keys')
-        if not isinstance(settings, dict):
+        raw_keys = content.get('keys')
+        if raw_keys is None:
+            raw_keys = {}
+        if not isinstance(raw_keys, dict):
             raise ValueError(f'{label} requires a keys mapping.')
-        missing = set(cls.ACTIONS) - settings.keys()
-        unknown = settings.keys() - set(cls.ACTIONS) - cls.DEFAULT_SHORTCUTS.keys()
-        if missing or unknown:
-            details = []
-            if missing:
-                details.append(f'missing {", ".join(sorted(missing))}')
-            if unknown:
-                details.append(f'unknown {", ".join(sorted(map(str, unknown)))}')
-            raise ValueError(f'{label}: {"; ".join(details)}.')
+        defaults = {**KeyBindingsSettings().model_dump(), **cls.DEFAULT_SHORTCUTS}
+        unknown = raw_keys.keys() - set(cls.ACTIONS) - set(defaults)
+        if unknown:
+            raise ValueError(f'{label}: unknown {", ".join(sorted(map(str, unknown)))}.')
         shortcuts, by_chord = {}, {}
-        for action, text in {**cls.DEFAULT_SHORTCUTS, **settings}.items():
+        for action, text in {**defaults, **raw_keys}.items():
             if not isinstance(text, str):
                 raise ValueError(f'{label}: quote the key for {action}.')
             shortcut = QKeySequence.fromString(text, QKeySequence.SequenceFormat.PortableText)
