@@ -8,8 +8,11 @@ if [ "${PIXI_PROJECT_ROOT:-}" = "$REPO_ROOT" ] && command -v python >/dev/null 2
     PYTHON_BIN="python"
 elif [ -x "$REPO_ROOT/.pixi/envs/default/bin/python" ]; then
     PYTHON_BIN="$REPO_ROOT/.pixi/envs/default/bin/python"
+elif [ -x "$REPO_ROOT/.pixi/envs/dev/bin/python" ]; then
+    PYTHON_BIN="$REPO_ROOT/.pixi/envs/dev/bin/python"
 else
-    PYTHON_BIN="python3"
+    echo "YALE: Pixi environment not found in $REPO_ROOT/.pixi/envs (run 'pixi install --locked' in $REPO_ROOT)." >&2
+    exit 1
 fi
 
 case ":${PYTHONPATH:-}:" in

@@ -3,6 +3,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -213,6 +214,47 @@ class CliAwsLoginTests(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('usage: yale aws login', result.stdout)
+
+    def test_bin_yale_falls_back_to_dev_pixi_env(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'bin').mkdir()
+            launcher = root / 'bin' / 'yale'
+            shutil.copy2(repo_root / 'bin' / 'yale', launcher)
+            (root / 'src').symlink_to(repo_root / 'src')
+            dev_bin = root / '.pixi' / 'envs' / 'dev' / 'bin'
+            dev_bin.mkdir(parents=True)
+            (dev_bin / 'python').symlink_to(sys.executable)
+            result = subprocess.run(
+                [str(launcher), 'aws', 'login', '--help'],
+                cwd=directory,
+                env={'PATH': '/usr/bin:/bin'},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('usage: yale aws login', result.stdout)
+
+    def test_bin_yale_fails_when_no_pixi_env_exists(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'bin').mkdir()
+            launcher = root / 'bin' / 'yale'
+            shutil.copy2(repo_root / 'bin' / 'yale', launcher)
+            result = subprocess.run(
+                [str(launcher), '--help'],
+                cwd=directory,
+                env={'PATH': '/usr/bin:/bin'},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Pixi environment not found', result.stderr)
+        self.assertIn('pixi install --locked', result.stderr)
 
 
 class CliDownloadPointCloudsTests(unittest.TestCase):
