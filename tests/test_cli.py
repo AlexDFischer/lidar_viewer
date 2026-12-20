@@ -552,3 +552,72 @@ class CliDemAndSinkholesTests(unittest.TestCase):
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as exited2:
             cli.main(['hillshade-sinkholes', '-pc', 'a.laz', '-d', 'a.tif'])
         self.assertEqual(exited2.exception.code, 2)
+
+
+class CliUninstallTests(unittest.TestCase):
+    def test_uninstall_removes_install_dir_and_symlink_and_preserves_config_by_default(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            install_dir = root / 'share' / 'yale'
+            bin_dir = root / 'bin'
+            xdg_cfg = root / 'xdg_cfg'
+            cfg_dir = xdg_cfg / 'lidar_viewer'
+            (install_dir / 'bin').mkdir(parents=True)
+            (install_dir / 'bin' / 'yale').write_text('#!/bin/sh\n', encoding='utf-8')
+            bin_dir.mkdir(parents=True)
+            symlink = bin_dir / 'yale'
+            symlink.symlink_to(install_dir / 'bin' / 'yale')
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / 'aws-profile.json').write_text('{"profile":"p"}', encoding='utf-8')
+
+            env = {
+                'YALE_INSTALL_DIR': str(install_dir),
+                'YALE_BIN_DIR': str(bin_dir),
+                'XDG_CONFIG_HOME': str(xdg_cfg),
+            }
+
+            # Non-interactive without --yes fails safely without removing anything.
+            with (patch.dict(os.environ, env, clear=False),
+                  patch.object(sys.stdin, 'isatty', return_value=False),
+                  redirect_stdout(StringIO()), redirect_stderr(StringIO())):
+                self.assertEqual(cli.main(['uninstall']), 1)
+            self.assertTrue(install_dir.exists())
+            self.assertTrue(symlink.is_symlink())
+
+            # --dry-run lists paths without deleting.
+            dry_out = StringIO()
+            with (patch.dict(os.environ, env, clear=False),
+                  redirect_stdout(dry_out), redirect_stderr(StringIO())):
+                self.assertEqual(cli.main(['uninstall', '--dry-run']), 0)
+            self.assertIn(str(install_dir), dry_out.getvalue())
+            self.assertTrue(install_dir.exists())
+
+            # --yes removes install_dir and symlink, keeps config_dir.
+            with (patch.dict(os.environ, env, clear=False),
+                  redirect_stdout(StringIO()), redirect_stderr(StringIO())):
+                self.assertEqual(cli.main(['uninstall', '--yes']), 0)
+            self.assertFalse(install_dir.exists())
+            self.assertFalse(symlink.exists())
+            self.assertTrue(cfg_dir.exists())
+
+            # --purge-config --yes removes config_dir too.
+            with (patch.dict(os.environ, env, clear=False),
+                  redirect_stdout(StringIO()), redirect_stderr(StringIO())):
+                self.assertEqual(cli.main(['uninstall', '--purge-config', '--yes']), 0)
+            self.assertFalse(cfg_dir.exists())
+
+    def test_uninstall_refuses_to_remove_git_checkout(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / '.git').mkdir()
+            stderr = StringIO()
+            env = {
+                'YALE_INSTALL_DIR': str(root),
+                'YALE_BIN_DIR': str(root / 'bin'),
+            }
+            with (patch.dict(os.environ, env, clear=False),
+                  redirect_stderr(stderr)):
+                code = cli.main(['uninstall', '--yes'])
+            self.assertEqual(code, 1)
+            self.assertIn('.git checkout', stderr.getvalue())
+            self.assertTrue(root.exists())

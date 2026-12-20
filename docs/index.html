@@ -13,6 +13,8 @@
       --card: #18252d;
       --border: #2a3e49;
       --accent: #4ec29b;
+      --code-bg: rgba(127, 127, 127, 0.14);
+      --btn-hover: rgba(127, 127, 127, 0.22);
     }
     @media (prefers-color-scheme: light) {
       :root {
@@ -55,16 +57,58 @@
       margin: 0 0 0.75rem;
       font-size: 1.15rem;
     }
-    pre {
+    .cmd-box {
+      position: relative;
+      display: flex;
+      align-items: center;
       margin: 0.75rem 0;
-      padding: 0.85rem 1rem;
-      overflow-x: auto;
       border-radius: 6px;
-      background: rgba(127, 127, 127, 0.14);
+      background: var(--code-bg);
+    }
+    .cmd-box pre {
+      margin: 0;
+      padding: 0.85rem 3rem 0.85rem 1rem;
+      overflow-x: auto;
+      flex: 1;
       font-size: 0.92rem;
     }
     code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .copy-btn {
+      position: absolute;
+      right: 0.5rem;
+      top: 50%;
+      transform: translateY(-50%);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 2rem;
+      height: 2rem;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s, border-color 0.15s;
+    }
+    .copy-btn:hover {
+      background: var(--btn-hover);
+      color: var(--fg);
+      border-color: var(--border);
+    }
+    .copy-btn.copied {
+      color: var(--accent);
+    }
+    .copy-btn svg {
+      width: 16px;
+      height: 16px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
     }
     a {
       color: var(--accent);
@@ -84,13 +128,53 @@
     <section class="card">
       <h2>Install</h2>
       <p>Run in a terminal on Linux (x86_64 / arm64) or macOS (Apple Silicon / Intel):</p>
-      <pre><code>curl -fsSL https://alexdfischer.github.io/lidar_viewer/install.sh | sh</code></pre>
+      <div class="cmd-box">
+        <pre><code>curl -fsSL https://alexdfischer.github.io/lidar_viewer/install.sh | sh</code></pre>
+        <button class="copy-btn" type="button" aria-label="Copy curl install command" title="Copy">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+        </button>
+      </div>
       <p class="note">Or with <code>wget</code>:</p>
-      <pre><code>wget -qO- https://alexdfischer.github.io/lidar_viewer/install.sh | sh</code></pre>
+      <div class="cmd-box">
+        <pre><code>wget -qO- https://alexdfischer.github.io/lidar_viewer/install.sh | sh</code></pre>
+        <button class="copy-btn" type="button" aria-label="Copy wget install command" title="Copy">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+        </button>
+      </div>
       <p class="note">
         To install the rolling development build from <code>master</code> instead of the latest tagged release,
         prefix with <code>YALE_VERSION=dev</code>.
       </p>
+    </section>
+
+    <section class="card">
+      <h2>Quick Start</h2>
+      <p>Launch the interactive LiDAR viewer:</p>
+      <div class="cmd-box">
+        <pre><code>yale viewer</code></pre>
+        <button class="copy-btn" type="button" aria-label="Copy yale viewer command" title="Copy">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+        </button>
+      </div>
+      <p>Or use the headless CLI (bulk downloads, DEMs, hillshades, sinkhole extraction, AWS login):</p>
+      <div class="cmd-box">
+        <pre><code>yale --help</code></pre>
+        <button class="copy-btn" type="button" aria-label="Copy yale help command" title="Copy">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+        </button>
+      </div>
     </section>
 
     <section class="card">
@@ -102,5 +186,36 @@
       </p>
     </section>
   </main>
+  <script>
+    const COPY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+    const CHECK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+
+    for (const btn of document.querySelectorAll('.copy-btn')) {
+      btn.addEventListener('click', async () => {
+        const text = btn.parentElement.querySelector('code').textContent;
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch {
+          const area = document.createElement('textarea');
+          area.value = text;
+          area.style.position = 'fixed';
+          area.style.opacity = '0';
+          document.body.appendChild(area);
+          area.select();
+          document.execCommand('copy');
+          document.body.removeChild(area);
+        }
+        btn.innerHTML = CHECK_ICON;
+        btn.classList.add('copied');
+        btn.title = 'Copied!';
+        clearTimeout(btn._timer);
+        btn._timer = setTimeout(() => {
+          btn.innerHTML = COPY_ICON;
+          btn.classList.remove('copied');
+          btn.title = 'Copy';
+        }, 1500);
+      });
+    }
+  </script>
 </body>
 </html>

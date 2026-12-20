@@ -605,6 +605,96 @@ def _run_hillshade_sinkholes(argv):
     return 1 if errors else 0
 
 
+def _run_uninstall(argv):
+    import os
+    import shutil
+    from yale.aws_credentials import config_directory
+
+    parser = argparse.ArgumentParser(
+        prog='yale uninstall',
+        description='Remove an installed YALE copy (~/.local/share/yale and ~/.local/bin/yale).',
+    )
+    parser.add_argument(
+        '--purge-config',
+        action='store_true',
+        help='Also remove ~/.config/lidar_viewer (saved AWS profile, usage ledger, and Google Maps API key)',
+    )
+    parser.add_argument(
+        '--dry-run',
+        action='store_true',
+        help='Show what would be removed without deleting anything',
+    )
+    parser.add_argument(
+        '-y', '--yes',
+        action='store_true',
+        help='Skip confirmation prompt',
+    )
+    args = parser.parse_args(argv)
+
+    xdg_data = os.environ.get('XDG_DATA_HOME', '').strip()
+    default_data = Path(xdg_data).expanduser() if xdg_data else (Path.home() / '.local' / 'share')
+    install_dir = Path(os.environ.get('YALE_INSTALL_DIR') or (default_data / 'yale')).expanduser()
+    bin_dir = Path(os.environ.get('YALE_BIN_DIR') or (Path.home() / '.local' / 'bin')).expanduser()
+    bin_link = bin_dir / 'yale'
+    cfg_dir = config_directory()
+
+    if install_dir.exists() and (install_dir / '.git').exists():
+        print(
+            f'YALE: Refusing to remove {install_dir} because it contains a .git checkout.',
+            file=sys.stderr,
+        )
+        return 1
+
+    targets = []
+    if bin_link.is_symlink() or bin_link.is_file():
+        targets.append(('symlink' if bin_link.is_symlink() else 'file', bin_link))
+    if install_dir.exists():
+        targets.append(('directory', install_dir))
+    if args.purge_config and cfg_dir.exists():
+        targets.append(('config directory', cfg_dir))
+
+    if not targets:
+        print('YALE does not appear to be installed in the default locations; nothing to remove.')
+        return 0
+
+    print('The following YALE installation paths will be removed:', file=sys.stderr)
+    for kind, path in targets:
+        print(f'  [{kind}] {path}', file=sys.stderr)
+    if not args.purge_config and cfg_dir.exists():
+        print(f'Keeping config directory: {cfg_dir} (pass --purge-config to remove it too).', file=sys.stderr)
+
+    if args.dry_run:
+        for _kind, path in targets:
+            print(str(path))
+        return 0
+
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print('YALE: Uninstall requires confirmation. Re-run interactively or pass --yes.', file=sys.stderr)
+            return 1
+        try:
+            answer = input('Proceed with uninstalling YALE? [y/N]: ')
+        except (EOFError, KeyboardInterrupt):
+            print('\nYALE: Uninstall cancelled.', file=sys.stderr)
+            return 130
+        if answer.strip().lower() not in ('y', 'yes'):
+            print('Uninstall cancelled.', file=sys.stderr)
+            return 0
+
+    try:
+        for _kind, path in targets:
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+            elif path.is_dir():
+                shutil.rmtree(path)
+            print(f'Removed {path}')
+    except OSError as error:
+        print(f'YALE: Could not complete uninstall: {error}', file=sys.stderr)
+        return 1
+
+    return 0
+
+
 def _run_viewer(argv):
     from yale.native_viewer import main as viewer_main
     return viewer_main(argv)
@@ -615,6 +705,7 @@ SUBCOMMANDS = {
     'dem': ('Build bare-earth DEMs for LAS/LAZ tiles', _run_dem),
     'download-point-clouds': ('Search and download USGS LiDAR point clouds', _run_download_point_clouds),
     'hillshade-sinkholes': ('Export hillshades, sinkhole GeoJSONs, and optional QGIS layers', _run_hillshade_sinkholes),
+    'uninstall': ('Remove an installed YALE copy', _run_uninstall),
     'viewer': ('Launch the interactive LiDAR viewer', _run_viewer),
 }
 
