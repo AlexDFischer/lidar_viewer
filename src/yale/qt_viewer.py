@@ -70,10 +70,15 @@ from yale.satellite import (
     save_satellite_options, zoom_for_distance,
 )
 from yale.spatial_tiles import Blocks, source_row_dtype, source_rows_path, spatial_path
+from yale.cave_formats import (
+    CAVE_FILE_DIALOG_FILTER, build_cave_passage_vertices, copy_cave_survey_to_folder,
+    discover_all_project_surveys, is_any_cave_survey_path, load_cave_survey,
+    remove_cave_survey_from_folder,
+)
 from yale.compass import (
-    CAVE_LINE_VERTEX, FEET_TO_METERS, build_centerline_vertices, build_passage_vertices,
-    copy_survey_to_folder, discover_project_surveys, find_referencing_mak, is_cave_survey_path,
-    load_compass_survey, pick_station, project_survey_to_scene, remove_survey_from_folder,
+    CAVE_LINE_VERTEX, FEET_TO_METERS, _auto_utm_crs, _normalize_crs_string,
+    build_centerline_vertices, find_referencing_mak, pick_station,
+    project_survey_to_scene, transform_xy,
 )
 from yale.sinkhole_colormaps import colormap_rgb
 from yale.sinkholes import build_dem_mesh, cached_dem, dem_path, load_dem_data
@@ -1883,7 +1888,7 @@ class Sidebar(QScrollArea):
         self.cave_hide_surface_checkbox.setEnabled(False)
         self.cave_hide_surface_checkbox.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         cave_layout.addWidget(self.cave_hide_surface_checkbox)
-        self.cave_status = QLabel('No cave surveys in project (.mak, .plt).')
+        self.cave_status = QLabel('No cave surveys in project (.mak, .plt, .3d, .lox, .wpj, .kml, .kmz, .geojson).')
         self.cave_status.setTextFormat(Qt.TextFormat.PlainText)
         self.cave_status.setWordWrap(True)
         self.cave_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -2410,9 +2415,11 @@ class YaleViewport(QOpenGLWidget):
         self.selected_cave_xyz = None
         if self.tile is None and bounds is not None:
             width, height = self.pixel_size()
-            self.camera = Camera({'bounds': bounds}, width / height)
-            center = 0.5 * (np.asarray(bounds[:3], dtype=float) + np.asarray(bounds[3:], dtype=float))
-            extents = np.asarray(bounds[3:], dtype=float) - np.asarray(bounds[:3], dtype=float)
+            bounds_arr = np.asarray(bounds, dtype=float)
+            center = 0.5 * (bounds_arr[:3] + bounds_arr[3:])
+            extents = np.maximum(bounds_arr[3:] - bounds_arr[:3], 1.0)
+            if self.camera is None:
+                self.camera = Camera({'bounds': bounds}, width / height)
             self.camera.set_reference(center, extents)
             self.camera.fit(width / height)
             self.orbit_pivot = None
@@ -2434,12 +2441,14 @@ class YaleViewport(QOpenGLWidget):
 
     def fit_cave(self, bounds=None, top=False):
         target = self.cave_bounds if bounds is None else bounds
-        if target is None or self.camera is None:
+        if target is None:
             return
         bounds_arr = np.asarray(target, dtype=float)
         center = 0.5 * (bounds_arr[:3] + bounds_arr[3:])
         extents = np.maximum(bounds_arr[3:] - bounds_arr[:3], 1.0)
         width, height = self.pixel_size()
+        if self.camera is None:
+            self.camera = Camera({'bounds': target}, width / height)
         self.camera.set_reference(center, extents)
         self.camera.fit(width / height, top=top)
         self.orbit_pivot = None
@@ -3203,9 +3212,9 @@ class YaleWindow(QMainWindow):
         start_dir = str(self.cave_directory or self.directory)
         names, _ = QFileDialog.getOpenFileNames(
             self,
-            'Add COMPASS cave survey',
+            'Add cave survey',
             start_dir,
-            'COMPASS projects (*.mak *.MAK *.plt *.PLT)',
+            CAVE_FILE_DIALOG_FILTER,
         )
         for name in names:
             self.add_cave_survey(Path(name), copy_to_project=True)
@@ -3215,7 +3224,7 @@ class YaleWindow(QMainWindow):
         source = Path(path).expanduser().resolve()
         self.cave_directory = source.parent
         try:
-            survey = load_compass_survey(source)
+            survey = load_cave_survey(source)
         except (OSError, ValueError, RuntimeError) as error:
             self.show_toast(f'Could not load cave survey: {error}')
             if self.sidebar is not None and not self.cave_surveys:
@@ -3224,7 +3233,8 @@ class YaleWindow(QMainWindow):
 
         if (self.viewport.tile is not None or copy_to_project) and not survey.georeferenced:
             mak = find_referencing_mak(source)
-            hint = f'Add "{mak.name}" instead.' if mak is not None else 'Add a .mak project file (with UTM zone, datum, and fixed stations) or a georeferenced .plt file instead.'
+            hint = (f'Add "{mak.name}" instead.' if mak is not None
+                    else 'Add a georeferenced project file (.mak, .wpj, .3d, .lox, .kml, .kmz, .geojson, or georeferenced .plt) instead.')
             message = f'{source.name} is not georeferenced and cannot be overlaid on LiDAR.\n\n{hint}'
             QMessageBox.warning(self, 'Cave survey is not georeferenced', message)
             return
@@ -3234,8 +3244,8 @@ class YaleWindow(QMainWindow):
             project_folder = self.active_project_folder() or (self.tile_directories[0] if self.tile_directories else None)
             if project_folder is not None:
                 try:
-                    target = copy_survey_to_folder(source, project_folder)
-                    survey = load_compass_survey(target)
+                    target = copy_cave_survey_to_folder(source, project_folder)
+                    survey = load_cave_survey(target)
                 except (OSError, ValueError, RuntimeError) as error:
                     self.show_toast(f'Could not copy cave survey into project: {error}')
                     target = source
@@ -3262,7 +3272,7 @@ class YaleWindow(QMainWindow):
         project_folder = self.active_project_folder() or (self.tile_directories[0] if self.tile_directories else None)
         if project_folder is None:
             return
-        discovered = discover_project_surveys(project_folder)
+        discovered = discover_all_project_surveys(project_folder)
         if not discovered:
             return
         loaded_any = False
@@ -3270,7 +3280,7 @@ class YaleWindow(QMainWindow):
             if any(entry['path'] == path for entry in self.cave_surveys):
                 continue
             try:
-                survey = load_compass_survey(path)
+                survey = load_cave_survey(path)
             except (OSError, ValueError, RuntimeError):
                 continue
             self.cave_surveys.append({'path': path, 'survey': survey, 'visible': True})
@@ -3298,15 +3308,31 @@ class YaleWindow(QMainWindow):
             if 'foot' in v_unit or 'feet' in v_unit or v_unit == 'ft':
                 unit_scale = 1.0 / FEET_TO_METERS
         else:
-            # Shared standalone origin: center of all georeferenced caves (or first cave).
+            # Shared standalone origin: center of all georeferenced caves (using metric UTM if geographic).
             first_geo = next((e['survey'] for e in self.cave_surveys if e['survey'].georeferenced), None)
-            if first_geo is not None:
-                all_pts = np.vstack([
-                    e['survey'].station_xyz_m for e in self.cave_surveys
-                    if e['survey'].georeferenced and e['survey'].crs_proj == first_geo.crs_proj
-                ])
-                scene_origin = 0.5 * (all_pts.min(axis=0) + all_pts.max(axis=0))
-                scene_srs = {'horizontal': first_geo.crs_proj, 'units': {'horizontal': 'metre', 'vertical': 'metre'}}
+            if first_geo is not None and first_geo.crs_proj:
+                norm_crs = _normalize_crs_string(first_geo.crs_proj)
+                if norm_crs and norm_crs.upper() == 'EPSG:4326':
+                    all_pts = np.vstack([
+                        e['survey'].station_xyz_m for e in self.cave_surveys
+                        if _normalize_crs_string(e['survey'].crs_proj) == norm_crs
+                    ])
+                    utm_crs = _auto_utm_crs(float(np.mean(all_pts[:, 0])), float(np.mean(all_pts[:, 1])))
+                    proj_xy = transform_xy(all_pts[:, :2], 'EPSG:4326', utm_crs)
+                    if proj_xy is not None:
+                        metric = np.column_stack((proj_xy, all_pts[:, 2]))
+                        scene_origin = 0.5 * (metric.min(axis=0) + metric.max(axis=0))
+                        scene_srs = {'horizontal': utm_crs, 'units': {'horizontal': 'metre', 'vertical': 'metre'}}
+                    else:
+                        scene_origin = None
+                        scene_srs = None
+                else:
+                    all_pts = np.vstack([
+                        e['survey'].station_xyz_m for e in self.cave_surveys
+                        if e['survey'].georeferenced and _normalize_crs_string(e['survey'].crs_proj) == norm_crs
+                    ])
+                    scene_origin = 0.5 * (all_pts.min(axis=0) + all_pts.max(axis=0))
+                    scene_srs = {'horizontal': norm_crs, 'units': {'horizontal': 'metre', 'vertical': 'metre'}}
             else:
                 scene_origin = None
                 scene_srs = None
@@ -3340,7 +3366,9 @@ class YaleWindow(QMainWindow):
             hi = scene_xyz.max(axis=0)
             entry['bounds'] = [float(lo[0]), float(lo[1]), float(lo[2]), float(hi[0]), float(hi[1]), float(hi[2])]
             entry['line_vertices'] = build_centerline_vertices(survey, scene_xyz)
-            entry['passage_vertices'] = build_passage_vertices(survey, scene_xyz, unit_scale=unit_scale)
+            entry['passage_vertices'] = build_cave_passage_vertices(
+                survey, scene_xyz, scene_origin=scene_origin, scene_srs=scene_srs, unit_scale=unit_scale,
+            )
             if entry['path'] == fit_path:
                 fit_bounds = entry['bounds']
             if entry['visible']:
@@ -3365,8 +3393,10 @@ class YaleWindow(QMainWindow):
             bounds = [float(lo_all[0]), float(lo_all[1]), float(lo_all[2]),
                       float(hi_all[0]), float(hi_all[1]), float(hi_all[2])]
             self.viewport.set_cave_geometry(combined_lines, combined_passages, bounds=bounds)
-            if fit_bounds is not None and has_tile:
+            if fit_bounds is not None:
                 self.viewport.fit_cave(fit_bounds)
+            elif not has_tile:
+                self.viewport.fit_cave(bounds)
         else:
             self.viewport.clear_cave_geometry()
 
@@ -3385,7 +3415,7 @@ class YaleWindow(QMainWindow):
         self.sidebar.cave_hide_surface_checkbox.setEnabled(has_any)
         if not has_any:
             self.sidebar.cave_hide_surface_checkbox.setChecked(False)
-            self.sidebar.cave_status.setText('No cave surveys in project (.mak, .plt).')
+            self.sidebar.cave_status.setText('No cave surveys in project (.mak, .plt, .3d, .lox, .wpj, .kml, .kmz, .geojson).')
             return
         total_stations = sum(len(e['survey'].station_names) for e in self.cave_surveys)
         total_shots = sum(len(e['survey'].segment_indices) for e in self.cave_surveys)
@@ -3430,7 +3460,7 @@ class YaleWindow(QMainWindow):
     def remove_cave_survey(self, path):
         project_folder = self.active_project_folder() or (self.tile_directories[0] if self.tile_directories else None)
         if project_folder is not None:
-            remove_survey_from_folder(path, project_folder)
+            remove_cave_survey_from_folder(path, project_folder)
         self.cave_surveys = [entry for entry in self.cave_surveys if entry['path'] != path]
         self.sync_caves_to_scene(fit_path=None)
         self.show_toast(f'Removed {Path(path).name}')
@@ -3696,7 +3726,7 @@ class YaleWindow(QMainWindow):
         self.begin_open(Path(anchor['path']))
 
     def open_file(self, path):
-        if is_cave_survey_path(path):
+        if is_any_cave_survey_path(path):
             self.add_cave_survey(path, copy_to_project=False, fit=True)
             return
         if self.loading:

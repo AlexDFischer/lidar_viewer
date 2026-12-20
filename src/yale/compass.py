@@ -158,10 +158,12 @@ class SolvedCaveSurvey:
     rms_residual_m: float
     max_residual_m: float
     warnings: tuple[str, ...] = ()
+    passage_triangles_m: np.ndarray | None = None  # Optional (K, 3) float64 pre-built 3D wall mesh vertices
+    assumed_scene_crs: bool = False  # True for formats like .lox that store projected meters without CRS metadata
 
     @property
     def georeferenced(self) -> bool:
-        return self.crs_proj is not None and bool(np.any(self.station_fixed))
+        return (self.crs_proj is not None and bool(np.any(self.station_fixed))) or self.assumed_scene_crs
 
 
 def is_cave_survey_path(path: str | Path) -> bool:
@@ -741,6 +743,8 @@ def parse_plt_file(path: Path) -> CompassProject:
                 idx += 1
             if not station:
                 continue
+            if station in ('.', '-'):
+                station = f'splay_{len(project.presolved_stations) + 1}'
             if current_survey < 0:
                 current_survey = 0
                 project.surveys.append(CompassSurveyMeta(
@@ -1020,6 +1024,21 @@ def _vertical_scale_from_meters(srs: dict | None) -> float:
     return 1.0
 
 
+def _normalize_crs_string(crs: str | None) -> str | None:
+    if not crs:
+        return None
+    s = crs.strip()
+    m = re.match(r'^\+init=(epsg|esri):(\d+)$', s, re.IGNORECASE)
+    if m:
+        return f'{m.group(1).upper()}:{m.group(2)}'
+    return s
+
+
+def _auto_utm_crs(lon: float, lat: float) -> str:
+    zone = max(1, min(60, int(math.floor((lon + 180.0) / 6.0)) + 1))
+    return f'EPSG:{(32600 if lat >= 0 else 32700) + zone}'
+
+
 def project_survey_to_scene(
     survey: SolvedCaveSurvey,
     scene_origin: np.ndarray | None = None,
@@ -1032,39 +1051,66 @@ def project_survey_to_scene(
       reprojected from `survey.crs_proj` into `scene_srs['horizontal']` and converted
       into the scene's vertical units, then shifted by `-scene_origin`.
     - When no LiDAR scene is open (`scene_origin is None`), returns centered coordinates
-      in meters (`station_xyz_m - mean`).
+      in meters (auto-projecting EPSG:4326 lon/lat to local UTM meters).
     """
     xyz_m = survey.station_xyz_m
+    src_crs = _normalize_crs_string(survey.crs_proj)
     if scene_origin is None or scene_srs is None:
+        if src_crs and src_crs.upper() == 'EPSG:4326':
+            wgs84 = xyz_m[:, :2].copy()
+            mean_lon = float(np.mean(wgs84[:, 0]))
+            mean_lat = float(np.mean(wgs84[:, 1]))
+            utm_crs = _auto_utm_crs(mean_lon, mean_lat)
+            proj_xy = transform_xy(wgs84, 'EPSG:4326', utm_crs)
+            if proj_xy is not None:
+                metric = np.column_stack((proj_xy, xyz_m[:, 2]))
+                center = 0.5 * (metric.min(axis=0) + metric.max(axis=0))
+                return (metric - center).astype(np.float64), wgs84
+            center = 0.5 * (xyz_m.min(axis=0) + xyz_m.max(axis=0))
+            return (xyz_m - center).astype(np.float64), wgs84
         center = 0.5 * (xyz_m.min(axis=0) + xyz_m.max(axis=0))
         local = xyz_m - center
-        wgs84 = transform_xy(xyz_m[:, :2], survey.crs_proj, 'EPSG:4326') if survey.georeferenced else None
+        wgs84 = transform_xy(xyz_m[:, :2], src_crs, 'EPSG:4326') if (src_crs and survey.georeferenced) else None
         return local.astype(np.float64), wgs84
 
     origin = np.asarray(scene_origin, dtype=np.float64)
     target_horizontal = scene_srs.get('horizontal')
     if not survey.georeferenced:
         mak = find_referencing_mak(survey.source_path)
-        hint = f'Add {mak.name} instead.' if mak is not None else 'Add a .mak project file (or georeferenced .plt) instead.'
+        hint = f'Add {mak.name} instead.' if mak is not None else 'Add a .mak project file (or georeferenced .plt/.3d/.kml/.wpj) instead.'
         raise ValueError(
             f'{survey.source_path.name} has no georeferencing (UTM zone, datum, and fixed stations). {hint}'
         )
     if not target_horizontal:
         raise ValueError('The active LiDAR scene has no horizontal CRS for georeferencing cave surveys.')
 
-    projected_xy = transform_xy(xyz_m[:, :2], survey.crs_proj, target_horizontal)
-    if projected_xy is None:
-        raise RuntimeError(f'Could not project cave survey CRS ({survey.crs_proj}) to scene CRS.')
     z_scale = _vertical_scale_from_meters(scene_srs)
+    if survey.assumed_scene_crs and not src_crs:
+        # Format like .lox without embedded CRS: coordinates are already in projected meters;
+        # assume they share the active scene's horizontal CRS (scaling XY if scene is in feet).
+        local = np.empty_like(xyz_m)
+        local[:, :2] = xyz_m[:, :2] * z_scale - origin[:2]
+        local[:, 2] = xyz_m[:, 2] * z_scale - origin[2]
+        wgs84 = transform_xy(xyz_m[:, :2] * z_scale, target_horizontal, 'EPSG:4326')
+        return local, wgs84
+
+    projected_xy = transform_xy(xyz_m[:, :2], src_crs, target_horizontal)
+    if projected_xy is None:
+        raise RuntimeError(f'Could not project cave survey CRS ({src_crs}) to scene CRS.')
     local = np.empty_like(xyz_m)
     local[:, :2] = projected_xy - origin[:2]
     local[:, 2] = xyz_m[:, 2] * z_scale - origin[2]
-    wgs84 = transform_xy(xyz_m[:, :2], survey.crs_proj, 'EPSG:4326')
+    if src_crs and src_crs.upper() == 'EPSG:4326':
+        wgs84 = xyz_m[:, :2].copy()
+    else:
+        wgs84 = transform_xy(xyz_m[:, :2], src_crs, 'EPSG:4326')
     return local, wgs84
 
 
 def transform_xy(xy: np.ndarray, src_crs: str | None, dst_crs: str | None) -> np.ndarray | None:
     """Transform an (N, 2) array of XY coordinates between two PROJ CRS strings."""
+    src_crs = _normalize_crs_string(src_crs)
+    dst_crs = _normalize_crs_string(dst_crs)
     if not src_crs or not dst_crs or len(xy) == 0:
         return None
     proj, context = _load_proj()
