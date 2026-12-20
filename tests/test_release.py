@@ -43,6 +43,7 @@ def make_fake_repo(root, kernel_ext='.so'):
 class ReleaseScriptTests(unittest.TestCase):
     def test_detect_platform(self):
         self.assertEqual(release.detect_platform('linux', 'x86_64'), ('linux-x86_64', '.so'))
+        self.assertEqual(release.detect_platform('linux', 'aarch64'), ('linux-arm64', '.so'))
         self.assertEqual(release.detect_platform('darwin', 'arm64'), ('macos-arm64', '.dylib'))
         self.assertEqual(release.detect_platform('darwin', 'x86_64'), ('macos-x86_64', '.dylib'))
         with self.assertRaisesRegex(RuntimeError, 'Unsupported release platform'):

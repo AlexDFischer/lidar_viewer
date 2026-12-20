@@ -10,7 +10,7 @@ as shaded terrain meshes.
 
 ### Install from a release
 
-Download the release archive for your platform (`linux-x86_64`, `macos-arm64`, or `macos-x86_64`), extract it, and run `./install.sh`:
+Download the release archive for your platform (`linux-x86_64`, `linux-arm64`, `macos-arm64`, or `macos-x86_64`), extract it, and run `./install.sh`:
 
 ```sh
 tar -xzf yale-*.tar.gz
@@ -182,7 +182,7 @@ pixi run --locked viewer 2>&1 | tee /tmp/yale.log
 
 | Part | Role |
 | --- | --- |
-| [pixi.toml](pixi.toml) | The viewer's Pixi workspace. Declares the `linux-64` platform, Conda-forge channel, dependencies, and named commands. |
+| [pixi.toml](pixi.toml) | The viewer's Pixi workspace. Declares the supported platforms (`linux-64`, `linux-aarch64`, `osx-arm64`, `osx-64`), Conda-forge channel, dependencies, and named commands. |
 | [pixi.lock](pixi.lock) | The resolved package builds. `--locked` checks the manifest against the lockfile and installs those builds. |
 | `.pixi/` | The installed local environment. Pixi recreates it from the tracked manifest and lockfile. |
 | Conda-forge | Supplies Python 3.13, NumPy, PyYAML, SciPy, PyQt6 and its Wayland plugin, PDAL and its Python bindings, PROJ, and SDL2. |

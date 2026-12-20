@@ -49,8 +49,8 @@ def detect_platform(sys_platform=None, machine=None):
         'aarch64': 'arm64',
     }
     arch = arch_map.get(machine)
-    if sys_platform == 'linux' and arch == 'x86_64':
-        return 'linux-x86_64', '.so'
+    if sys_platform == 'linux' and arch in ('x86_64', 'arm64'):
+        return f'linux-{arch}', '.so'
     if sys_platform == 'darwin' and arch in ('arm64', 'x86_64'):
         return f'macos-{arch}', '.dylib'
     raise RuntimeError(f'Unsupported release platform: {sys_platform} ({machine})')

@@ -1,7 +1,7 @@
 [workspace]
 name = "yale"
 channels = ["conda-forge"]
-platforms = ["linux-64", "osx-arm64", "osx-64"]
+platforms = ["linux-64", "linux-aarch64", "osx-arm64", "osx-64"]
 
 [dependencies]
 python = "3.13.*"
@@ -18,11 +18,17 @@ pydantic = ">=2.14.4,<3"
 [target.linux-64.dependencies]
 qt6-wayland = "*"
 
+[target.linux-aarch64.dependencies]
+qt6-wayland = "*"
+
 [feature.dev.dependencies]
 c-compiler = "*"
 rust = ">=1.100.1,<1.101"
 
 [feature.dev.target.linux-64.dependencies]
+patchelf = "*"
+
+[feature.dev.target.linux-aarch64.dependencies]
 patchelf = "*"
 
 [environments]
