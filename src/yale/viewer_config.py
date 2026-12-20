@@ -331,7 +331,7 @@ class DownloadSettings(BaseModel):
         ),
         json_schema_extra={'step': 0.01, 'decimals': 3},
     )
-    satellite_method: SatelliteDownloadMethod = Field(
+    satellite_method: Annotated[SatelliteDownloadMethod, SettingGroup('Google Maps Tiles')] = Field(
         default='xyz',
         title='Google Maps satellite download method',
         description=(
@@ -624,7 +624,7 @@ class YaleSettings(BaseModel):
         ),
         json_schema_extra={'step': 1.0, 'decimals': 1},
     )
-    downloads: Annotated[DownloadSettings, SettingGroup('Downloads')] = Field(
+    downloads: Annotated[DownloadSettings, SettingGroup('Point Cloud Downloads')] = Field(
         default_factory=DownloadSettings,
         title='Downloads',
         description='Point cloud and Google Maps satellite download providers and AWS limits.',

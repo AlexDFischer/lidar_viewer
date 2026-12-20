@@ -422,7 +422,7 @@ class DownloadDialog(QDialog):
         layout.addLayout(form)
         self.method_label = QLabel()
         options = QPushButton('Options…')
-        options.clicked.connect(lambda: window.choose_settings(initial_group='Downloads'))
+        options.clicked.connect(lambda: window.choose_settings(initial_group='Point Cloud Downloads'))
         method_row = QHBoxLayout()
         method_row.addWidget(self.method_label, 1)
         method_row.addWidget(options)
@@ -1249,7 +1249,7 @@ class SatelliteOverlay(QObject):
         if options['method'] == 'tile_api':
             if not options['api_key']:
                 self.window.statusBar().showMessage(
-                    'Add a Google Maps API key in File → Settings… (Downloads)', 7000)
+                    'Add a Google Maps API key in File → Settings… (Google Maps Tiles)', 7000)
                 return None
             return GoogleSatellite(options['api_key'], decode_satellite_tile)
         return GoogleXYZ(decode_satellite_tile)

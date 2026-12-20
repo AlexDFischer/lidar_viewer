@@ -40,7 +40,8 @@ class SettingsModelTests(unittest.TestCase):
                 'Folders',
                 'QGIS Integration',
                 'Display & Navigation',
-                'Downloads',
+                'Point Cloud Downloads',
+                'Google Maps Tiles',
                 'Triangulation',
                 'Sinkhole Extraction',
                 'Sidebar',
@@ -358,10 +359,10 @@ class SettingsDialogTests(unittest.TestCase):
                     global_path,
                     shortcut_validator=ViewerSettings.validate_shortcuts,
                     aws_credentials_factory=AwsCredentialsPanel,
-                    initial_group='Downloads',
+                    initial_group='Point Cloud Downloads',
                 )
                 try:
-                    self.assertEqual(dialog.current_group, 'Downloads')
+                    self.assertEqual(dialog.current_group, 'Point Cloud Downloads')
                     self.assertIsInstance(dialog._aws_credentials_panel, AwsCredentialsPanel)
                     self.assertTrue(dialog._aws_section.isHidden())
                     self.assertTrue(dialog._google_api_section.isHidden())
@@ -377,11 +378,12 @@ class SettingsDialogTests(unittest.TestCase):
                     dialog.rows['downloads.aws_monthly_usd_limit'].editor.spin.setValue(2.5)
                     dialog.rows['downloads.aws_monthly_gib_limit'].editor.spin.setValue(12.0)
 
-                    # Switching to Google Map Tiles API requires an API key.
+                    # Switching to Google Map Tiles API requires an API key and selects Google Maps Tiles.
                     sat_combo = dialog.rows['downloads.satellite_method'].editor.combo
                     sat_combo.setCurrentIndex(sat_combo.findData('tile_api'))
                     self.assertFalse(dialog._google_api_section.isHidden())
                     self.assertFalse(dialog.validate_and_save())
+                    self.assertEqual(dialog.current_group, 'Google Maps Tiles')
                     self.assertIn('Google Map Tiles API key', dialog.error_label.text())
 
                     # Providing the key succeeds, saves key to XDG config (not settings.yaml), and updates ledger.

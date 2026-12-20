@@ -760,8 +760,10 @@ class SettingsDialog(QDialog):
                 self.rows[spec.path] = row
                 form_layout.addWidget(row)
 
-            if group_name == 'Downloads':
-                self._build_downloads_extras(container, form_layout)
+            if group_name == 'Point Cloud Downloads':
+                self._build_aws_extras(container, form_layout)
+            elif group_name == 'Google Maps Tiles':
+                self._build_google_maps_extras(container, form_layout)
 
             form_layout.addStretch()
             scroll.setWidget(container)
@@ -892,7 +894,7 @@ class SettingsDialog(QDialog):
         finally:
             self._loading_ui = False
 
-    def _build_downloads_extras(self, container: QWidget, form_layout: QVBoxLayout) -> None:
+    def _build_aws_extras(self, container: QWidget, form_layout: QVBoxLayout) -> None:
         self._aws_section = QWidget(container)
         aws_layout = QVBoxLayout(self._aws_section)
         aws_layout.setContentsMargins(0, 8, 0, 8)
@@ -912,6 +914,7 @@ class SettingsDialog(QDialog):
         aws_layout.addWidget(aws_sep)
         form_layout.addWidget(self._aws_section)
 
+    def _build_google_maps_extras(self, container: QWidget, form_layout: QVBoxLayout) -> None:
         sat_opts = satellite_options()
         self._google_env_key = bool(sat_opts['env_key'])
         self._google_api_section = QWidget(container)
@@ -1082,7 +1085,7 @@ class SettingsDialog(QDialog):
         if effective_downloads.satellite_method == 'tile_api' and self._google_api_key_edit is not None:
             google_key = self._google_api_key_edit.text().strip()
             if not google_key and not self._google_env_key:
-                self.select_group('Downloads')
+                self.select_group('Google Maps Tiles')
                 self._show_error(f'Enter a Google Map Tiles API key or set {GOOGLE_TILE_KEY}.')
                 return False
 

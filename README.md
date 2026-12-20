@@ -93,7 +93,7 @@ Run `yale <command> --help` for full options.
 
 ### Download from USGS
 
-1. Under **File → Settings… (Downloads)**, choose **USGS National Map (free)** or
+1. Under **File → Settings… (Point Cloud Downloads)**, choose **USGS National Map (free)** or
    **USGS S3 (Requester Pays)** and save. Then open **File → Download point clouds**.
 2. Enter a WGS 84 latitude and longitude, or click **Use view center** when
    viewing a georeferenced tile. **Search distance** is the distance from
@@ -129,7 +129,7 @@ coordinate reference system is saved to disk and can be opened separately.
 
 ### Use AWS Requester Pays
 
-Select **USGS S3 (Requester Pays)** in **File → Settings… (Downloads)** to see
+Select **USGS S3 (Requester Pays)** in **File → Settings… (Point Cloud Downloads)** to see
 AWS sign-in, current ledger usage, and monthly limits. Use an IAM user or
 role with read access to `usgs-lidar` in `us-west-2`. See the
 [USGS Requester Pays instructions](https://www.usgs.gov/media/files/lidar-point-cloud-aws-requester-pays-instructions).
