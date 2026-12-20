@@ -187,3 +187,68 @@ class ReleaseScriptTests(unittest.TestCase):
             self.assertEqual((install_dir / 'default_project' / 'tile.laz').read_text(encoding='utf-8'), 'keep-tile')
             self.assertEqual((install_dir / 'settings.yaml').read_text(encoding='utf-8'), 'point_size_px: 9\n')
             self.assertIn('return 42', (install_dir / 'src' / 'yale' / 'cli.py').read_text(encoding='utf-8'))
+
+    def test_web_install_script_downloads_verifies_and_runs_tarball_installer(self):
+        from functools import partial
+        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        repo_root = Path(__file__).resolve().parents[1]
+        web_installer = repo_root / 'docs' / 'install.sh'
+        real_install_sh = repo_root / 'install.sh'
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp).resolve()
+            fake_repo = tmp_path / 'repo'
+            dist_dir = tmp_path / 'dist'
+            install_dir = tmp_path / 'share' / 'yale'
+            bin_dir = tmp_path / 'bin'
+            fake_bin = tmp_path / 'fake_bin'
+            fake_bin.mkdir()
+            pixi_log = tmp_path / 'pixi.log'
+            fake_pixi = fake_bin / 'pixi'
+            fake_pixi.write_text(
+                f'#!/usr/bin/env bash\necho "$PWD: $*" >> "{pixi_log}"\n',
+                encoding='utf-8',
+            )
+            fake_pixi.chmod(0o755)
+
+            _platform_tag, kernel_ext = release.detect_platform()
+            make_fake_repo(fake_repo, kernel_ext)
+            (fake_repo / 'install.sh').write_text(real_install_sh.read_text(encoding='utf-8'), encoding='utf-8')
+            (fake_repo / 'install.sh').chmod(0o755)
+            release.build_release(root=fake_repo, output_dir=dist_dir, version='0.1.0', fix_rpath=False)
+
+            class QuietHandler(SimpleHTTPRequestHandler):
+                def log_message(self, format, *args):
+                    pass
+
+            handler = partial(QuietHandler, directory=str(dist_dir))
+            server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base_url = f'http://127.0.0.1:{server.server_port}'
+                env = {
+                    'HOME': str(tmp_path),
+                    'PATH': f'{fake_bin}:/usr/bin:/bin',
+                    'YALE_VERSION': '0.1.0',
+                    'YALE_DOWNLOAD_BASE': base_url,
+                    'YALE_INSTALL_DIR': str(install_dir),
+                    'YALE_BIN_DIR': str(bin_dir),
+                }
+                result = subprocess.run(
+                    ['sh', str(web_installer)],
+                    cwd=tmp_path,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            finally:
+                server.shutdown()
+                server.server_close()
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((bin_dir / 'yale').resolve(), (install_dir / 'bin' / 'yale').resolve())
+            self.assertTrue((install_dir / 'example_settings.yaml').is_file())
+            self.assertIn(f'{install_dir}: install --locked', pixi_log.read_text(encoding='utf-8'))

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>YALE — Yet Another Lidar Explorer</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #0f171c;
+      --fg: #e2ecea;
+      --muted: #9fb3b0;
+      --card: #18252d;
+      --border: #2a3e49;
+      --accent: #4ec29b;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f7f9f9;
+        --fg: #142026;
+        --muted: #4b6169;
+        --card: #ffffff;
+        --border: #d5e0e3;
+        --accent: #1d7f5f;
+      }
+    }
+    body {
+      margin: 0;
+      padding: 3rem 1.25rem;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.6;
+    }
+    main {
+      max-width: 720px;
+      margin: 0 auto;
+    }
+    h1 {
+      margin: 0 0 0.5rem;
+      font-size: 2rem;
+    }
+    .subtitle {
+      margin: 0 0 2rem;
+      color: var(--muted);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem 1.5rem;
+      margin-bottom: 1.5rem;
+    }
+    h2 {
+      margin: 0 0 0.75rem;
+      font-size: 1.15rem;
+    }
+    pre {
+      margin: 0.75rem 0;
+      padding: 0.85rem 1rem;
+      overflow-x: auto;
+      border-radius: 6px;
+      background: rgba(127, 127, 127, 0.14);
+      font-size: 0.92rem;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    a {
+      color: var(--accent);
+    }
+    p.note {
+      color: var(--muted);
+      font-size: 0.92rem;
+      margin-bottom: 0;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>YALE</h1>
+    <p class="subtitle">Yet Another Lidar Explorer — native viewer and headless CLI for full-resolution USGS aerial LiDAR.</p>
+
+    <section class="card">
+      <h2>Install</h2>
+      <p>Run in a terminal on Linux (x86_64 / arm64) or macOS (Apple Silicon / Intel):</p>
+      <pre><code>curl -fsSL https://alexdfischer.github.io/lidar_viewer/install.sh | sh</code></pre>
+      <p class="note">Or with <code>wget</code>:</p>
+      <pre><code>wget -qO- https://alexdfischer.github.io/lidar_viewer/install.sh | sh</code></pre>
+      <p class="note">
+        To install the rolling development build from <code>master</code> instead of the latest tagged release,
+        prefix with <code>YALE_VERSION=dev</code>.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>Documentation &amp; Source</h2>
+      <p>
+        See the <a href="https://github.com/AlexDFischer/lidar_viewer">GitHub repository</a> and
+        <a href="https://github.com/AlexDFischer/lidar_viewer#readme">README</a> for usage instructions,
+        viewer controls, headless CLI workflows, AWS Requester Pays setup, and platform notes.
+      </p>
+    </section>
+  </main>
+</body>
+</html>
