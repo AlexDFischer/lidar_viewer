@@ -4,11 +4,19 @@ from pathlib import Path
 import sys
 
 
+def shared_library_ext(platform=None):
+    platform = sys.platform if platform is None else platform
+    if platform == 'darwin':
+        return '.dylib'
+    if platform == 'linux':
+        return '.so'
+    raise RuntimeError(f'Compiled Rust kernels are only supported on Linux and macOS (not {platform!r}).')
+
+
 def load_kernel(name, symbol, argtypes, restype=None):
-    if sys.platform != 'linux':
-        raise RuntimeError(f'Compiled Rust kernel {name!r} is only supported on Linux.')
+    ext = shared_library_ext()
     directory = Path(__file__).resolve().parents[2]
-    library = directory / '.cache' / f'{name}.so'
+    library = directory / '.cache' / f'{name}{ext}'
     if not library.is_file():
         raise RuntimeError(
             f'Compiled Rust kernel {library} not found. '

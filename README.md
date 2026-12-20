@@ -1,8 +1,10 @@
 # YALE (Yet Another Lidar Explorer)
 
-YALE (Yet Another Lidar Explorer) is a native Linux viewer for full-resolution LAS and LAZ. Use it
+YALE (Yet Another Lidar Explorer) is a native viewer and CLI for full-resolution LAS and LAZ. Use it
 to inspect aerial LiDAR, compare classifications, and view point clouds
 as shaded terrain meshes.
+
+> **Platform support:** YALE is developed and tested on Linux. It **probably** works on macOS (Apple Silicon and Intel, macOS 12.3+), including the CLI and Rust kernels, though macOS support is untested—especially the OpenGL 2.1 interactive viewer. Windows is not currently supported.
 
 ## Install and open files
 
@@ -11,7 +13,7 @@ from the repository root. See the [Pixi installation page](https://pixi.prefix.d
 
 ```sh
 pixi install --locked
-pixi run --locked yale
+pixi run --locked viewer
 ```
 
 YALE catalogs LAS/LAZ files in the startup folder, `downloads/` by
@@ -23,7 +25,7 @@ headers on startup and loads full-resolution points as needed near the
 camera. You can also pass a single file explicitly.
 
 ```sh
-pixi run --locked yale /path/to/tile.laz
+pixi run --locked viewer /path/to/tile.laz
 ```
 
 Use **File → Open folder** to switch projects for the current session.
@@ -34,7 +36,7 @@ folder holds downloads and caches by default. Use `--cache-dir` to choose
 a different cache location at startup.
 
 ```sh
-pixi run --locked yale -- --tile-dir /path/to/project/tiles --cache-dir /path/to/project/cache
+pixi run --locked viewer -- --tile-dir /path/to/project/tiles --cache-dir /path/to/project/cache
 ```
 
 If the catalog is empty, select or download a local tile from the window.

@@ -23,8 +23,10 @@ DEFAULT_POINT_SIZE = 3
 
 # Only the SDL functions needed to create a window, context, and handle input.
 def init_sdl(hidden):
-    bundled = Path(sys.prefix) / 'lib/libSDL2.so'
-    library = str(bundled) if bundled.is_file() else find_library('SDL2-2.0')
+    ext = '.dylib' if sys.platform == 'darwin' else '.so'
+    bundled = Path(sys.prefix) / f'lib/libSDL2{ext}'
+    fallback = 'SDL2' if sys.platform == 'darwin' else 'SDL2-2.0'
+    library = str(bundled) if bundled.is_file() else find_library(fallback)
     if not library:
         raise RuntimeError('SDL2 runtime library is required')
     sdl = C.CDLL(library)
@@ -887,8 +889,11 @@ def run_offscreen_benchmark(args):
         sdl.SDL_Quit()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog='yale viewer',
+        description=__doc__,
+    )
     parser.add_argument('tile', nargs='?', type=Path, help='Open one LAS/LAZ file instead of the local catalog')
     parser.add_argument('--cache-dir', type=Path, help='Override the startup folder’s generated cache location')
     parser.add_argument('--tile-dir', dest='tile_dirs', type=Path, action='append',
@@ -896,7 +901,7 @@ def main():
     parser.add_argument('--prepare-only', action='store_true', help='Decode or verify cache without opening a window')
     parser.add_argument('--benchmark', type=int, metavar='FRAMES', help='Measure this many orbit draws and exit')
     parser.add_argument('--offscreen', action='store_true', help='Use an offscreen SDL context for a benchmark')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if (args.benchmark is not None and args.benchmark < 1) or (args.offscreen and not args.benchmark):
         parser.error('Benchmark frame count must be positive, and --offscreen requires --benchmark')
     if args.tile is None and (args.prepare_only or args.benchmark is not None):
@@ -908,7 +913,8 @@ def main():
             args.cache_dir = folder_cache(folder)
         if args.prepare_only:
             report_preparation(args.tile, args.cache_dir)
-            print(f'Peak process RSS: {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024:.1f} MiB')
+            rss_divisor = 1024 * 1024 if sys.platform == 'darwin' else 1024
+            print(f'Peak process RSS: {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/rss_divisor:.1f} MiB')
         elif args.offscreen:
             os.environ.setdefault('SDL_VIDEODRIVER', 'offscreen')
             run_offscreen_benchmark(args)

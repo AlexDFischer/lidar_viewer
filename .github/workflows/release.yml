@@ -1,0 +1,138 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override (defaults to pyproject.toml)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/master' }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+          - name: macos-arm64
+            os: macos-14
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: prefix-dev/setup-pixi@v0.8.1
+        with:
+          environments: dev
+          cache: true
+
+      - name: Build kernels and run tests
+        run: pixi run --locked test-viewer
+
+      - name: Build release archive
+        shell: bash
+        run: |
+          args=()
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            args+=(--version "${GITHUB_REF_NAME#v}")
+          elif [ "${GITHUB_REF}" = "refs/heads/master" ]; then
+            args+=(--version "dev")
+          elif [ -n "${{ inputs.version }}" ]; then
+            args+=(--version "${{ inputs.version }}")
+          fi
+          pixi run --locked release "${args[@]}"
+
+      - name: Smoke-test extracted release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          tar -xzf dist/yale-*.tar.gz --strip-components=1 -C "$tmp"
+          (
+            cd "$tmp"
+            pixi install --locked
+            ./bin/yale --help
+            ./bin/yale aws login --help
+            ./bin/yale viewer --help
+          )
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: |
+            dist/yale-*.tar.gz
+            dist/yale-*.tar.gz.sha256
+          if-no-files-found: error
+
+  publish-dev:
+    name: Publish Rolling Dev Release
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Move dev tag to current master commit
+        run: git push -f origin "${GITHUB_SHA}:refs/tags/dev"
+
+      - name: Update rolling dev prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: dev
+          name: Dev (rolling master build)
+          prerelease: true
+          make_latest: false
+          body: |
+            Rolling development build from `master` (`${{ github.sha }}`).
+          files: |
+            dist/yale-*.tar.gz
+            dist/yale-*.tar.gz.sha256
+
+  publish-tag:
+    name: Publish Tagged Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          make_latest: true
+          files: |
+            dist/yale-*.tar.gz
+            dist/yale-*.tar.gz.sha256
+          generate_release_notes: true

@@ -1,30 +1,56 @@
 [workspace]
 name = "yale"
 channels = ["conda-forge"]
-platforms = ["linux-64"]
+platforms = ["linux-64", "osx-arm64", "osx-64"]
 
 [dependencies]
 python = "3.13.*"
-c-compiler = "*"
 numpy = "*"
 pyyaml = "*"
 scipy = "*"
 pyqt6 = ">=6.8,<7"
-qt6-wayland = "*"
 python-pdal = ">=3.5.3,<4"
 libpdal-core = ">=2.10,<3"
 proj = ">=9,<10"
 sdl2 = ">=2,<3"
-rust = ">=1.100.1,<1.101"
 pydantic = ">=2.14.4,<3"
+
+[target.linux-64.dependencies]
+qt6-wayland = "*"
+
+[feature.dev.dependencies]
+c-compiler = "*"
+rust = ">=1.100.1,<1.101"
+
+[feature.dev.target.linux-64.dependencies]
+patchelf = "*"
+
+[environments]
+default = { solve-group = "default" }
+dev = { features = ["dev"], solve-group = "default" }
 
 [activation.env]
 PYTHONPATH = "$PIXI_PROJECT_ROOT/src"
+PATH = "$PIXI_PROJECT_ROOT/bin:$PATH"
 
 [tasks]
+yale = { cmd = "yale" }
+
+[feature.dev.tasks]
 build-point-scan = { cmd = "mkdir -p .cache && rustc --edition=2024 --crate-type=cdylib -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -D warnings rust_src/point_scan.rs -o .cache/point_scan.so", inputs = ["rust_src/point_scan.rs", "pixi.toml"], outputs = [".cache/point_scan.so"] }
 build-steep-faces = { cmd = "mkdir -p .cache && rustc --edition=2024 --crate-type=cdylib -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -D warnings rust_src/steep_faces.rs -o .cache/steep_faces.so", inputs = ["rust_src/steep_faces.rs", "pixi.toml"], outputs = [".cache/steep_faces.so"] }
 build-fill-dem = { cmd = "mkdir -p .cache && rustc --edition=2024 --crate-type=cdylib -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -D warnings rust_src/fill_dem.rs -o .cache/fill_dem.so", inputs = ["rust_src/fill_dem.rs", "pixi.toml"], outputs = [".cache/fill_dem.so"] }
 build-kernels = { depends-on = ["build-point-scan", "build-steep-faces", "build-fill-dem"] }
-yale = { cmd = "env -u POINT_CLOUD_PDAL_PYTHON python -m yale", depends-on = ["build-kernels"] }
+viewer = { cmd = "yale viewer", depends-on = ["build-kernels"] }
 test-viewer = { cmd = "python -m unittest discover -s tests", depends-on = ["build-kernels"] }
+release = { cmd = "python scripts/release.py", depends-on = ["build-kernels"] }
+
+[feature.dev.target.osx-arm64.tasks]
+build-point-scan = { cmd = "mkdir -p .cache && rustc --edition=2024 --crate-type=cdylib -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -D warnings rust_src/point_scan.rs -o .cache/point_scan.dylib", inputs = ["rust_src/point_scan.rs", "pixi.toml"], outputs = [".cache/point_scan.dylib"] }
+build-steep-faces = { cmd = "mkdir -p .cache && rustc --edition=2024 --crate-type=cdylib -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -D warnings rust_src/steep_faces.rs -o .cache/steep_faces.dylib", inputs = ["rust_src/steep_faces.rs", "pixi.toml"], outputs = [".cache/steep_faces.dylib"] }
+build-fill-dem = { cmd = "mkdir -p .cache && rustc --edition=2024 --crate-type=cdylib -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -D warnings rust_src/fill_dem.rs -o .cache/fill_dem.dylib", inputs = ["rust_src/fill_dem.rs", "pixi.toml"], outputs = [".cache/fill_dem.dylib"] }
+
+[feature.dev.target.osx-64.tasks]
+build-point-scan = { cmd = "mkdir -p .cache && rustc --edition=2024 --crate-type=cdylib -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -D warnings rust_src/point_scan.rs -o .cache/point_scan.dylib", inputs = ["rust_src/point_scan.rs", "pixi.toml"], outputs = [".cache/point_scan.dylib"] }
+build-steep-faces = { cmd = "mkdir -p .cache && rustc --edition=2024 --crate-type=cdylib -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -D warnings rust_src/steep_faces.rs -o .cache/steep_faces.dylib", inputs = ["rust_src/steep_faces.rs", "pixi.toml"], outputs = [".cache/steep_faces.dylib"] }
+build-fill-dem = { cmd = "mkdir -p .cache && rustc --edition=2024 --crate-type=cdylib -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -D warnings rust_src/fill_dem.rs -o .cache/fill_dem.dylib", inputs = ["rust_src/fill_dem.rs", "pixi.toml"], outputs = [".cache/fill_dem.dylib"] }

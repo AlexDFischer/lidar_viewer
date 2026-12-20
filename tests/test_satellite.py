@@ -14,11 +14,13 @@ from urllib.request import Request
 
 import numpy as np
 
+import yale.aws_credentials as auth
+import yale.satellite as satellite_module
 from yale.satellite import (
     GOOGLE_TILE_KEY, GoogleSatellite, GoogleXYZ, MAX_ATLAS_TILES, MAX_ZOOM, SatelliteCache,
     SatelliteTexture, TILE_SIZE, TileNotFoundError, _HTTPSPool, assemble_atlas,
-    parse_cache_headers, plan_atlas, plan_for_tile, satellite_options, save_satellite_options,
-    zoom_for_distance,
+    parse_cache_headers, plan_atlas, plan_for_tile, satellite_options, satellite_options_file,
+    save_satellite_options, zoom_for_distance,
 )
 
 
@@ -222,6 +224,19 @@ class SatelliteTests(unittest.TestCase):
                 self.assertEqual(loaded['api_key'], 'env-key')
                 self.assertEqual(loaded['saved_key'], 'my-secret-key')
                 self.assertTrue(loaded['env_key'])
+
+    def test_satellite_options_file_uses_configurable_globals(self):
+        with TemporaryDirectory() as tmp:
+            xdg = Path(tmp) / 'xdg'
+            custom_abs = Path(tmp) / 'custom' / 'keys.json'
+            with patch.dict(os.environ, {'XDG_CONFIG_HOME': str(xdg)}, clear=False):
+                with patch.object(auth, 'CONFIG_DIR_NAME', 'yale'), patch.object(
+                    satellite_module, 'SATELLITE_OPTIONS_FILE', 'api-keys.json'
+                ):
+                    self.assertEqual(satellite_options_file(), xdg / 'yale' / 'api-keys.json')
+                with patch.object(satellite_module, 'SATELLITE_OPTIONS_FILE', str(custom_abs)):
+                    self.assertEqual(satellite_options_file(), custom_abs)
+                    self.assertEqual(satellite_options_file(xdg), xdg / 'keys.json')
 
     def test_parallel_assemble_atlas_places_tiles_and_caches(self):
         plan = plan_atlas({'bounds': [-750, -750, 0, 750, 750, 10], 'origin': [0, 0, 5]},

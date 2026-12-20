@@ -44,7 +44,8 @@ class TileCoordinates:
             vertical_wkt = srs.get('vertical', '')
             datum = 'NAVD88' if 'NAVD88' in vertical_wkt else 'source Z'
             self.vertical = ' '.join(value for value in (unit, datum) if value)
-            bundled = Path(sys.prefix) / 'lib/libproj.so'
+            ext = '.dylib' if sys.platform == 'darwin' else '.so'
+            bundled = Path(sys.prefix) / f'lib/libproj{ext}'
             library = str(bundled) if bundled.is_file() else find_library('proj')
             if not library:
                 self.error = 'PROJ library unavailable'

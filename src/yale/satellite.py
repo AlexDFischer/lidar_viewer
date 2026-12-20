@@ -8,6 +8,7 @@ from io import BytesIO
 import json
 import math
 import os
+from pathlib import Path
 import ssl
 import sys
 from threading import Event, Lock
@@ -22,6 +23,7 @@ from yale.aws_credentials import config_directory, save_preference
 from yale.coordinates import TileCoordinates
 
 GOOGLE_TILE_KEY = 'GOOGLE_MAPS_TILE_API_KEY'
+SATELLITE_OPTIONS_FILE = 'satellite-options.json'
 GOOGLE_XYZ = 'https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}'
 SATELLITE_PROVIDERS = {
     'xyz': 'Google Maps XYZ (free, no key)',
@@ -46,7 +48,10 @@ class TileNotFoundError(ValueError):
 
 
 def satellite_options_file(config_dir=None):
-    return (config_directory() if config_dir is None else config_dir) / 'satellite-options.json'
+    path = Path(SATELLITE_OPTIONS_FILE).expanduser()
+    if config_dir is not None:
+        return config_dir / (path.name if path.is_absolute() else path)
+    return path if path.is_absolute() else config_directory() / path
 
 
 def satellite_options(config_dir=None):

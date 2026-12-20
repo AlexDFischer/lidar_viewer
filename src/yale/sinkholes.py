@@ -217,7 +217,8 @@ def count_dem_triangles(valid_mask):
 
 @lru_cache(maxsize=1)
 def _gdal_library():
-    bundled = Path(sys.prefix) / 'lib/libgdal.so'
+    ext = '.dylib' if sys.platform == 'darwin' else '.so'
+    bundled = Path(sys.prefix) / f'lib/libgdal{ext}'
     library = str(bundled) if bundled.is_file() else find_library('gdal')
     if not library:
         raise RuntimeError('GDAL library (libgdal) is unavailable for GeoTIFF export.')

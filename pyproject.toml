@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.13"
 
 [project.scripts]
-yale = "yale.native_viewer:main"
+yale = "yale.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

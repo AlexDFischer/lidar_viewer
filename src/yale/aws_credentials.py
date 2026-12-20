@@ -28,11 +28,14 @@ ENV_KEYS = {
 }
 
 
+CONFIG_DIR_NAME = 'lidar_viewer'
+
+
 def config_directory():
     config = Path(os.environ.get('XDG_CONFIG_HOME', '')).expanduser()
     if not config.is_absolute():
         config = Path.home() / '.config'
-    return config / 'lidar_viewer'
+    return config / CONFIG_DIR_NAME
 
 
 def profile_file():
@@ -46,6 +49,15 @@ def validate_profile(value):
     if not profile or profile.startswith('-'):
         raise CredentialError('Enter a valid AWS CLI profile name.')
     return profile
+
+
+def validate_region(value):
+    if not isinstance(value, str) or any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise CredentialError('Enter a valid AWS region name.')
+    region = value.strip()
+    if not region or region.startswith('-'):
+        raise CredentialError('Enter a valid AWS region name.')
+    return region
 
 
 def selected_profile(preferred=None):
@@ -101,7 +113,7 @@ def cli_environment():
     return env
 
 
-def browser_command(profile, identity_center=False):
+def browser_command(profile, identity_center=False, region=None):
     profile = selected_profile(profile)
     repo = Path(__file__).resolve().parents[2]
     aws_dir = Path.home() / '.aws'
@@ -110,9 +122,41 @@ def browser_command(profile, identity_center=False):
              Path(os.environ.get('AWS_LOGIN_CACHE_DIRECTORY') or aws_dir / 'login/cache').expanduser())
     if any(path.resolve().is_relative_to(repo) for path in (config, cache)):
         raise CredentialError('Choose AWS config and cache locations outside the YALE repository before signing in.')
-    region = os.environ.get('AWS_REGION') or os.environ.get('AWS_DEFAULT_REGION') or 'us-east-1'
-    operation = ['sso', 'login'] if identity_center else ['login', '--region', region]
+    if identity_center:
+        if region is not None:
+            raise CredentialError('--region is only used with AWS console sign-in, not IAM Identity Center (--sso).')
+        operation = ['sso', 'login']
+    else:
+        resolved_region = validate_region(
+            region if region is not None else (os.environ.get('AWS_REGION') or os.environ.get('AWS_DEFAULT_REGION') or 'us-east-1')
+        )
+        operation = ['login', '--region', resolved_region]
     return [aws_cli(), *operation, '--profile', profile, '--no-cli-pager']
+
+
+def login(profile=None, *, identity_center=False, region=None, save=True):
+    if environment_credentials(os.environ) is not None:
+        raise CredentialError(
+            'AWS credential environment variables are set and take precedence over profile sign-in. '
+            'Unset them to sign in with an AWS CLI profile.'
+        )
+    command = browser_command(profile, identity_center=identity_center, region=region)
+    try:
+        result = subprocess.run(command, env=cli_environment())
+    except OSError:
+        raise CredentialError('Could not start the AWS CLI.') from None
+    if result.returncode != 0:
+        if identity_center:
+            raise CredentialError(
+                'AWS SSO sign-in failed. Configure the profile with `aws configure sso` first.'
+            )
+        raise CredentialError(
+            'AWS browser sign-in failed. Console sign-in requires AWS CLI v2.32 or later.'
+        )
+    credentials = resolve_credentials(profile)
+    if save and not (os.environ.get('AWS_PROFILE') or os.environ.get('AWS_DEFAULT_PROFILE')):
+        save_profile(selected_profile(profile))
+    return credentials
 
 
 def resolve_credentials(profile=None):
