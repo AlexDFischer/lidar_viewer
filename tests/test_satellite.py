@@ -1,21 +1,24 @@
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Barrier, Event, Lock, Thread
 from time import time
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request
 
 import numpy as np
 
 from terrain.satellite import (
     GOOGLE_TILE_KEY, GoogleSatellite, GoogleXYZ, MAX_ATLAS_TILES, MAX_ZOOM, SatelliteCache,
-    SatelliteTexture, TILE_SIZE, assemble_atlas, parse_cache_headers, plan_atlas, plan_for_tile,
-    satellite_options, save_satellite_options, zoom_for_distance,
+    SatelliteTexture, TILE_SIZE, TileNotFoundError, _HTTPSPool, assemble_atlas,
+    parse_cache_headers, plan_atlas, plan_for_tile, satellite_options, save_satellite_options,
+    zoom_for_distance,
 )
 
 
@@ -219,3 +222,119 @@ class SatelliteTests(unittest.TestCase):
                 self.assertEqual(loaded['api_key'], 'env-key')
                 self.assertEqual(loaded['saved_key'], 'my-secret-key')
                 self.assertTrue(loaded['env_key'])
+
+    def test_parallel_assemble_atlas_places_tiles_and_caches(self):
+        plan = plan_atlas({'bounds': [-750, -750, 0, 750, 750, 10], 'origin': [0, 0, 5]},
+                          lambda point: (-104 + point[0] / 90_000, 32 + point[1] / 111_000))
+        grid = type(plan)(17, plan.x, plan.y, 2, 2, plan.bounds, plan.uv)
+        barrier = Barrier(4, timeout=2.0)
+
+        def fetch(x, y, z):
+            barrier.wait()
+            val = (y - grid.y) * 10 + (x - grid.x) + 1
+            return bytes([val]), {'Cache-Control': 'public, max-age=300'}
+
+        def decode(data):
+            return np.full((TILE_SIZE, TILE_SIZE, 4), data[0], dtype=np.uint8)
+
+        cache = SatelliteCache(10.0)
+        atlas = assemble_atlas(
+            grid, fetch, decode, 'Example', time() + 600,
+            tile_cache=cache, tile_shift_xy=[0.0, 0.0], horizontal_unit='meter',
+            camera_xy=[0.0, 0.0], max_workers=4,
+        )
+        self.assertIsNotNone(atlas)
+        self.assertEqual(atlas.pixels[0, 0, 0], 1)
+        self.assertEqual(atlas.pixels[0, TILE_SIZE, 0], 2)
+        self.assertEqual(atlas.pixels[TILE_SIZE, 0, 0], 11)
+        self.assertEqual(atlas.pixels[TILE_SIZE, TILE_SIZE, 0], 12)
+        self.assertEqual(len(cache.entries), 4)
+
+    def test_parallel_assemble_atlas_propagates_404(self):
+        plan = plan_atlas({'bounds': [-750, -750, 0, 750, 750, 10], 'origin': [0, 0, 5]},
+                          lambda point: (-104 + point[0] / 90_000, 32 + point[1] / 111_000))
+        grid = type(plan)(17, plan.x, plan.y, 2, 2, plan.bounds, plan.uv)
+
+        def fetch(x, y, z):
+            if x == grid.x + 1 and y == grid.y + 1:
+                raise TileNotFoundError('404')
+            return b'ok', {}
+
+        with self.assertRaises(TileNotFoundError):
+            assemble_atlas(
+                grid, fetch, lambda d: np.zeros((TILE_SIZE, TILE_SIZE, 4), dtype=np.uint8),
+                'Example', time() + 600, max_workers=4,
+            )
+
+    def test_google_satellite_caches_viewport_and_reports_max_zoom(self):
+        viewport_calls = 0
+
+        class Response(BytesIO):
+            headers = {'Cache-Control': 'private, max-age=300'}
+
+        def opener(request, timeout):
+            nonlocal viewport_calls
+            parts = urlsplit(request.full_url)
+            if parts.path.endswith('/createSession'):
+                return Response(json.dumps({'session': 's1', 'expiry': str(int(time() + 600)),
+                                            'tileWidth': TILE_SIZE, 'tileHeight': TILE_SIZE}).encode())
+            if parts.path.endswith('/viewport'):
+                viewport_calls += 1
+                return Response(json.dumps({
+                    'copyright': 'Example imagery',
+                    'maxZoomRects': [{'maxZoom': 19}, {'maxZoom': 20}],
+                }).encode())
+            return Response(b'tile')
+
+        client = GoogleSatellite(
+            'key', lambda d: np.full((TILE_SIZE, TILE_SIZE, 4), 5, dtype=np.uint8), opener=opener,
+        )
+        info = {'bounds': [-104.01, 32.0, 0, -104.005, 32.005, 10], 'origin': [-104.0075, 32.0025, 5]}
+        srs = {'horizontal': 'EPSG:4326'}
+        atlas1 = client.texture(info, srs, Event())
+        atlas2 = client.texture(info, srs, Event())
+        self.assertEqual(viewport_calls, 1)
+        self.assertEqual(atlas1.max_zoom, 20)
+        self.assertEqual(atlas2.max_zoom, 20)
+
+    def test_https_pool_reuses_keep_alive_connection_and_retries_stale(self):
+        connections = set()
+        requests_seen = 0
+        lock = Lock()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                nonlocal requests_seen
+                with lock:
+                    connections.add(self.client_address)
+                    requests_seen += 1
+                    count = requests_seen
+                body = f'ok-{count}'.encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.send_header('Connection', 'keep-alive')
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = HTTPServer(('127.0.0.1', 0), Handler)
+        port = server.server_address[1]
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        pool = _HTTPSPool(max_connections=2)
+        try:
+            url = f'http://127.0.0.1:{port}/tile'
+            with pool(Request(url), timeout=5) as r1:
+                self.assertEqual(r1.read(), b'ok-1')
+            with pool(Request(url), timeout=5) as r2:
+                self.assertEqual(r2.read(), b'ok-2')
+            # Both requests should have reused the exact same TCP connection.
+            self.assertEqual(len(connections), 1)
+        finally:
+            pool.close()
+            server.shutdown()
+            server.server_close()

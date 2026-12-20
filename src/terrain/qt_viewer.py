@@ -15,7 +15,8 @@ import numpy as np
 
 if find_spec('PySide6'):
     from PySide6.QtCore import (
-        QEvent, QLibraryInfo, QPointF, QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal,
+        QEvent, QLibraryInfo, QObject, QPointF, QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, Qt,
+        QTimer, Signal,
     )
     from PySide6.QtGui import (
         QAction, QColor, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette,
@@ -31,8 +32,8 @@ if find_spec('PySide6'):
     )
 elif find_spec('PyQt6'):
     from PyQt6.QtCore import (
-        QEvent, QLibraryInfo, QPointF, QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, Qt, QTimer,
-        pyqtSignal as Signal,
+        QEvent, QLibraryInfo, QObject, QPointF, QProcess, QProcessEnvironment, QRectF, QSignalBlocker, QSize, Qt,
+        QTimer, pyqtSignal as Signal,
     )
     from PyQt6.QtGui import (
         QAction, QColor, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette,
@@ -62,9 +63,10 @@ from terrain.local_tiles import crs_signature, remember_directories, startup_sce
 from terrain.minimap import overview_frame, view_footprint
 from terrain.native_viewer import DEFAULT_POINT_SIZE, Camera, Renderer, SETTINGS_PATH, VIEWER_DIR, benchmark_tile, coordinate_rows
 from terrain.point_scan import load_center_scan
+from terrain.settings_dialog import SettingsDialog
 from terrain.satellite import (
     GOOGLE_TILE_KEY, HORIZONTAL_UNIT_METERS, MAX_ZOOM, SATELLITE_PROVIDERS, TILE_SIZE,
-    GoogleSatellite, GoogleXYZ, SatelliteCache, plan_for_tile, satellite_options,
+    GoogleSatellite, GoogleXYZ, SatelliteCache, plan_atlas, satellite_options,
     save_satellite_options, zoom_for_distance,
 )
 from terrain.spatial_tiles import Blocks, source_row_dtype, source_rows_path, spatial_path
@@ -112,31 +114,7 @@ class ViewerSettings:
         if content is None:
             content = read_settings(path)
         label = path.name if source is None else str(source)
-        settings = content.get('keys')
-        if not isinstance(settings, dict):
-            raise ValueError(f'{label} requires a keys mapping.')
-        missing = set(self.ACTIONS) - settings.keys()
-        unknown = settings.keys() - set(self.ACTIONS) - self.DEFAULT_SHORTCUTS.keys()
-        if missing or unknown:
-            details = []
-            if missing:
-                details.append(f'missing {", ".join(sorted(missing))}')
-            if unknown:
-                details.append(f'unknown {", ".join(sorted(map(str, unknown)))}')
-            raise ValueError(f'{label}: {"; ".join(details)}.')
-        self.shortcuts, self.by_chord = {}, {}
-        for action, text in {**self.DEFAULT_SHORTCUTS, **settings}.items():
-            if not isinstance(text, str):
-                raise ValueError(f'{label}: quote the key for {action}.')
-            shortcut = QKeySequence.fromString(text, QKeySequence.SequenceFormat.PortableText)
-            if (shortcut.count() != 1 or shortcut[0].key() in self.MODIFIER_KEYS
-                    or not shortcut.toString() or shortcut[0].key() == Qt.Key.Key_unknown):
-                raise ValueError(f'{label}: {action} needs one valid key or shortcut.')
-            chord = shortcut[0].toCombined()
-            if chord in self.by_chord:
-                raise ValueError(f'{label}: {action} and {self.by_chord[chord]} both use {text}.')
-            self.shortcuts[action] = shortcut
-            self.by_chord[chord] = action
+        self.shortcuts, self.by_chord = self.validate_shortcuts(content, label)
 
         try:
             self.palette = palette_with_overrides(content.get('class_colors', {}))
@@ -158,6 +136,35 @@ class ViewerSettings:
         self.mesh_settings = mesh_settings(content, label)
         self.sinkhole_settings = sinkhole_settings(content, label)
         self.satellite_cache_tile_distances = satellite_cache_tile_distances(content, label)
+
+    @classmethod
+    def validate_shortcuts(cls, content, label):
+        settings = content.get('keys')
+        if not isinstance(settings, dict):
+            raise ValueError(f'{label} requires a keys mapping.')
+        missing = set(cls.ACTIONS) - settings.keys()
+        unknown = settings.keys() - set(cls.ACTIONS) - cls.DEFAULT_SHORTCUTS.keys()
+        if missing or unknown:
+            details = []
+            if missing:
+                details.append(f'missing {", ".join(sorted(missing))}')
+            if unknown:
+                details.append(f'unknown {", ".join(sorted(map(str, unknown)))}')
+            raise ValueError(f'{label}: {"; ".join(details)}.')
+        shortcuts, by_chord = {}, {}
+        for action, text in {**cls.DEFAULT_SHORTCUTS, **settings}.items():
+            if not isinstance(text, str):
+                raise ValueError(f'{label}: quote the key for {action}.')
+            shortcut = QKeySequence.fromString(text, QKeySequence.SequenceFormat.PortableText)
+            if (shortcut.count() != 1 or shortcut[0].key() in cls.MODIFIER_KEYS
+                    or not shortcut.toString() or shortcut[0].key() == Qt.Key.Key_unknown):
+                raise ValueError(f'{label}: {action} needs one valid key or shortcut.')
+            chord = shortcut[0].toCombined()
+            if chord in by_chord:
+                raise ValueError(f'{label}: {action} and {by_chord[chord]} both use {text}.')
+            shortcuts[action] = shortcut
+            by_chord[chord] = action
+        return shortcuts, by_chord
 
     @staticmethod
     def read_radius(content, source, key):
@@ -1266,8 +1273,11 @@ def decode_satellite_tile(data):
     return np.frombuffer(pixels, dtype=np.uint8).reshape(TILE_SIZE, TILE_SIZE, 4).copy()
 
 
-class SatelliteOverlay:
+class SatelliteOverlay(QObject):
+    job_ready = Signal()
+
     def __init__(self, window):
+        super().__init__(window)
         self.window = window
         self.view = window.viewport
         self.label = QLabel()
@@ -1278,6 +1288,7 @@ class SatelliteOverlay:
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.timer = QTimer(window, interval=150)
         self.timer.timeout.connect(self.poll)
+        self.job_ready.connect(self.poll)
         self.job = self.client = self.scene = None
         self.failed = set()
         self.cache = SatelliteCache(self.view.keys.satellite_cache_tile_distances)
@@ -1287,7 +1298,33 @@ class SatelliteOverlay:
         self.layer_textures = {}
         self.max_zoom_by_path = {}
         self.tile_latitudes = {}
+        self.tile_coords = {}
         self.view.view_changed.connect(self.on_view_changed)
+
+    def _notify_job_ready(self, _future):
+        try:
+            self.job_ready.emit()
+        except RuntimeError:
+            pass
+
+    def _close_client(self):
+        if self.client is not None:
+            close = getattr(self.client, 'close', None)
+            if callable(close):
+                close()
+            self.client = None
+
+    def _close_tile_coords(self):
+        for coords in self.tile_coords.values():
+            coords.close()
+        self.tile_coords.clear()
+
+    def tile_coordinates(self, path, payload):
+        coords = self.tile_coords.get(path)
+        if coords is None:
+            coords = TileCoordinates(payload['info'], payload['srs'])
+            self.tile_coords[path] = coords
+        return coords
 
     def camera_xy(self):
         return None if self.view.camera is None else self.view.camera.position[:2]
@@ -1307,11 +1344,7 @@ class SatelliteOverlay:
     def tile_latitude(self, path, payload):
         lat = self.tile_latitudes.get(path)
         if lat is None:
-            coordinates = TileCoordinates(payload['info'], payload['srs'])
-            try:
-                center = coordinates.lonlat(np.zeros(2))
-            finally:
-                coordinates.close()
+            center = self.tile_coordinates(path, payload).lonlat(np.zeros(2))
             lat = 40.0 if center is None else float(center[1])
             self.tile_latitudes[path] = lat
         return lat
@@ -1319,19 +1352,29 @@ class SatelliteOverlay:
     def plans_for(self, path, payload, tile):
         cached = self.planned.get(path)
         if cached is not None and cached[0] == self.view_generation:
-            return cached[1], cached[2]
+            return cached[1], cached[2], cached[3]
         max_zoom = self.max_zoom_by_path.get(path, MAX_ZOOM)
+        info = payload['info']
+        lonlat = self.tile_coordinates(path, payload).lonlat
         base_plan = self.base_plans.get(path)
         if base_plan is None or base_plan.zoom > max_zoom:
-            base_plan = plan_for_tile(payload['info'], payload['srs'], max_zoom=max_zoom)
+            base_plan = plan_atlas(info, lonlat, max_zoom=max_zoom)
             self.base_plans[path] = base_plan
         camera = self.view.camera
         unit = payload['srs'].get('units', {}).get('horizontal')
         meters_per_unit = HORIZONTAL_UNIT_METERS.get(unit, 1.0)
         if camera is not None:
             focus_scene = tile['shift'] if camera.center_point is None else camera.center_point
-            distance_m = float(np.linalg.norm(camera.vantage() - focus_scene)) * meters_per_unit
             focus_xy = focus_scene[:2] - tile['shift'][:2]
+            lower_xy = np.subtract(info['bounds'][:2], info['origin'][:2])
+            upper_xy = np.subtract(info['bounds'][3:5], info['origin'][:2])
+            clamped_xy = np.clip(focus_xy, lower_xy, upper_xy)
+            nearest_scene = np.array([
+                tile['shift'][0] + clamped_xy[0],
+                tile['shift'][1] + clamped_xy[1],
+                focus_scene[2],
+            ])
+            distance_m = float(np.linalg.norm(camera.vantage() - nearest_scene)) * meters_per_unit
         else:
             distance_m = None
             focus_xy = None
@@ -1339,18 +1382,19 @@ class SatelliteOverlay:
         target_zoom = zoom_for_distance(distance_m, self.view.pixel_size()[0], lat_deg, max_zoom=max_zoom)
         plans = [base_plan]
         if focus_xy is not None and target_zoom > base_plan.zoom:
-            detail_plan = plan_for_tile(payload['info'], payload['srs'], max_zoom=max_zoom,
-                                        focus_xy=focus_xy, target_zoom=target_zoom)
+            detail_plan = plan_atlas(info, lonlat, max_zoom=max_zoom,
+                                     focus_xy=focus_xy, target_zoom=target_zoom)
             if detail_plan.zoom - base_plan.zoom >= 3:
                 mid_zoom = (base_plan.zoom + detail_plan.zoom) // 2
-                mid_plan = plan_for_tile(payload['info'], payload['srs'], max_zoom=max_zoom,
-                                         focus_xy=focus_xy, target_zoom=mid_zoom)
+                mid_plan = plan_atlas(info, lonlat, max_zoom=max_zoom,
+                                      focus_xy=focus_xy, target_zoom=mid_zoom)
                 if self.plan_key(mid_plan) != self.plan_key(base_plan):
                     plans.append(mid_plan)
             if self.plan_key(detail_plan) != self.plan_key(plans[-1]):
                 plans.append(detail_plan)
-        self.planned[path] = (self.view_generation, tuple(plans), focus_xy)
-        return tuple(plans), focus_xy
+        sort_dist = float('inf') if distance_m is None else distance_m
+        self.planned[path] = (self.view_generation, tuple(plans), focus_xy, sort_dist)
+        return tuple(plans), focus_xy, sort_dist
 
     @staticmethod
     def plan_key(plan):
@@ -1371,6 +1415,7 @@ class SatelliteOverlay:
             self.cache.clear()
             return
         self.reset()
+        self._close_client()
         self.cache.clear()
         self.base_plans.clear()
         self.max_zoom_by_path.clear()
@@ -1381,6 +1426,7 @@ class SatelliteOverlay:
 
     def set_enabled(self, enabled):
         if enabled:
+            self._close_client()
             self.client = self.build_client()
             if self.client is None:
                 self.window.satellite_action.setChecked(False)
@@ -1401,7 +1447,7 @@ class SatelliteOverlay:
         else:
             self.timer.stop()
             self.reset()
-            self.client = None
+            self._close_client()
             self.view.satellite_enabled = False
         self.view.update()
 
@@ -1417,6 +1463,8 @@ class SatelliteOverlay:
         self.label.hide()
 
     def poll(self):
+        if not self.view.satellite_enabled or self.client is None:
+            return
         view = self.view
         if self.scene is not view.tiles:
             self.reset()
@@ -1424,6 +1472,7 @@ class SatelliteOverlay:
             self.base_plans.clear()
             self.max_zoom_by_path.clear()
             self.tile_latitudes.clear()
+            self._close_tile_coords()
             self.scene = view.tiles
             view.update()
         camera_xy = self.camera_xy()
@@ -1465,9 +1514,16 @@ class SatelliteOverlay:
                             if image.expires <= time():
                                 self.failed.add(path)
                             else:
-                                self.layer_textures[(path, self.plan_key(requested_plan))] = image
+                                actual_key = self.plan_key(image.plan if image.plan is not None else requested_plan)
+                                self.layer_textures[(path, actual_key)] = image
+                                known_max = self.max_zoom_by_path.get(path, MAX_ZOOM)
+                                new_max = known_max
                                 if image.zoom < requested_plan.zoom:
-                                    self.max_zoom_by_path[path] = image.zoom
+                                    new_max = min(new_max, image.zoom)
+                                if image.max_zoom is not None:
+                                    new_max = min(new_max, image.max_zoom)
+                                if new_max < known_max:
+                                    self.max_zoom_by_path[path] = new_max
                                     self.planned.pop(path, None)
                                 changed = True
         missing = []
@@ -1479,7 +1535,7 @@ class SatelliteOverlay:
             if payload is None or tile is None:
                 continue
             try:
-                plans, focus_xy = self.plans_for(path, payload, tile)
+                plans, focus_xy, sort_dist = self.plans_for(path, payload, tile)
             except ValueError as error:
                 self.failed.add(path)
                 self.window.statusBar().showMessage(str(error), 7000)
@@ -1495,7 +1551,7 @@ class SatelliteOverlay:
                 if tex is not None:
                     active_layers.append(tex)
                 else:
-                    missing.append((plan, path, focus_xy, payload, tile))
+                    missing.append((plan, path, focus_xy, payload, tile, sort_dist))
             # Order finest-to-coarsest so the shader picks the highest-res layer covering each fragment.
             layers = tuple(reversed(active_layers))
             if layers:
@@ -1506,15 +1562,16 @@ class SatelliteOverlay:
                 del view.satellite_images[path]
                 changed = True
         if self.job is None and missing:
-            # Fetch base layers first so the full screen is covered before sharpening.
-            missing.sort(key=lambda item: item[0].zoom)
-            plan, path, focus_xy, payload, tile = missing[0]
+            # Fetch base layers first (closest tile first) so the screen is covered before sharpening.
+            missing.sort(key=lambda item: (item[0].zoom, item[5]))
+            plan, path, focus_xy, payload, tile, _ = missing[0]
             cancel = Event()
             future = self.worker.submit(
                 self.client.texture, payload['info'], payload['srs'], cancel,
                 plan=plan, tile_cache=self.cache, tile_shift_xy=tile['shift'][:2],
                 camera_xy=camera_xy, focus_xy=focus_xy,
             )
+            future.add_done_callback(self._notify_job_ready)
             self.job = future, view.tiles, path, cancel, plan
             self.window.statusBar().showMessage('Loading Google satellite imagery…', 5000)
         credits = sorted({
@@ -1534,6 +1591,8 @@ class SatelliteOverlay:
     def close(self):
         self.timer.stop()
         self.reset()
+        self._close_client()
+        self._close_tile_coords()
         self.cache.clear()
         self.worker.shutdown(wait=False, cancel_futures=True)
 
@@ -1962,6 +2021,20 @@ class Sidebar(QScrollArea):
             panel = self.sections[section]
             panel.set_expanded(expanded)
             self.body_layout.insertWidget(index, panel)
+        self.refresh_class_swatches()
+
+    def refresh_class_swatches(self):
+        with QSignalBlocker(self.table):
+            for row in range(self.table.rowCount()):
+                item = self.table.item(row, 0)
+                if item is None:
+                    continue
+                code = item.data(Qt.ItemDataRole.UserRole)
+                if code is None:
+                    continue
+                swatch = QPixmap(12, 12)
+                swatch.fill(QColor(*self.palette_rgba[4*code:4*code+3]))
+                item.setIcon(QIcon(swatch))
 
     def set_classes(self, counts, *, reset=True):
         if reset:
@@ -2760,6 +2833,7 @@ class TerrainWindow(QMainWindow):
         self.download_dialog = None
         self.download_options_dialog = None
         self.satellite_options_dialog = None
+        self.settings_dialog = None
         self.download_provider = download_method()
         self.navigation_downloads = None
         self.satellite = None
@@ -2821,6 +2895,8 @@ class TerrainWindow(QMainWindow):
             file_menu.addAction('&Download point clouds…', self.choose_download)
             file_menu.addAction('Point cloud download options…', self.choose_download_options)
             file_menu.addAction('Google Maps satellite view download options…', self.choose_satellite_options)
+            file_menu.addSeparator()
+            self.settings_action = file_menu.addAction('&Settings…', self.choose_settings)
             file_menu.addSeparator()
             self.close_action = QAction('&Quit', self)
             self.close_action.setShortcut(keys.shortcuts['close'])
@@ -2990,10 +3066,13 @@ class TerrainWindow(QMainWindow):
 
     def apply_settings(self, keys):
         self.viewport.keys = keys
+        self.viewport.held.clear()
         self.viewport.set_point_size(keys.point_size)
         if self.viewport.renderer is not None:
             self.viewport.makeCurrent()
             self.viewport.renderer.set_palette(keys.palette)
+            for neighbor in self.viewport.neighbor_renderers.values():
+                neighbor.set_palette(keys.palette)
             self.viewport.doneCurrent()
         self.center_scan = load_center_scan() if keys.center_pick_backend == 'auto' else None
         self.open_action.setShortcut(keys.shortcuts['open_file'])
@@ -3011,6 +3090,87 @@ class TerrainWindow(QMainWindow):
         if self.satellite is not None:
             self.satellite.cache.max_tile_distances = keys.satellite_cache_tile_distances
             self.satellite.prune_cache()
+
+    def active_project_folder(self):
+        if len(self.tile_directories) == 1 and self.tile_directories[0].is_dir():
+            return self.tile_directories[0]
+        if self.directory is not None and self.directory.is_dir():
+            return self.directory
+        return None
+
+    def choose_settings(self):
+        if self.settings_dialog is None:
+            project_folder = self.active_project_folder()
+            if project_folder is not None and (project_folder / 'settings.yaml').resolve() != SETTINGS_PATH.resolve():
+                try:
+                    ensure_folder_settings(project_folder, SETTINGS_PATH)
+                except OSError:
+                    pass
+            self.settings_dialog = SettingsDialog(
+                SETTINGS_PATH,
+                project_folder=project_folder,
+                shortcut_validator=ViewerSettings.validate_shortcuts,
+                parent=self,
+            )
+            self.settings_dialog.settings_applied.connect(self.reload_settings)
+            self.settings_dialog.finished.connect(self.settings_closed)
+        self.settings_dialog.show()
+        self.settings_dialog.raise_()
+        self.settings_dialog.activateWindow()
+
+    def settings_closed(self):
+        self.settings_dialog = None
+
+    def reload_settings(self):
+        project_folder = self.active_project_folder()
+        try:
+            content, source = load_folder_settings(SETTINGS_PATH, project_folder)
+            new_keys = ViewerSettings(SETTINGS_PATH, content, source=source)
+        except (OSError, ValueError) as error:
+            self.show_error_dialog('Could not apply settings', str(error))
+            return
+
+        old_keys = self.viewport.keys
+        palette_changed = new_keys.palette != old_keys.palette
+        mesh_changed = new_keys.mesh_settings != old_keys.mesh_settings
+        sinkhole_changed = new_keys.sinkhole_settings != old_keys.sinkhole_settings
+
+        self.apply_settings(new_keys)
+
+        view = self.viewport
+        if view.renderer is not None and (mesh_changed or sinkhole_changed or palette_changed):
+            view.makeCurrent()
+            renderers = [view.renderer, *view.neighbor_renderers.values()]
+            if mesh_changed:
+                for renderer in renderers:
+                    renderer.clear_mesh()
+            if sinkhole_changed or palette_changed:
+                for renderer in renderers:
+                    renderer.clear_dem()
+            view.doneCurrent()
+
+        if mesh_changed:
+            for path, tile in view.tiles.items():
+                tile.pop('mesh', None)
+                tile.pop('mesh_vertices', None)
+                tile.pop('mesh_upload_failed', None)
+                payload = view.tile_payload(path)
+                if payload is not None:
+                    self.load_cached_mesh(path, payload['vertices'])
+
+        if sinkhole_changed:
+            for path, tile in view.tiles.items():
+                tile.pop('dem', None)
+                tile.pop('dem_vertices', None)
+                tile.pop('dem_upload_failed', None)
+                payload = view.tile_payload(path)
+                if payload is not None:
+                    self.load_cached_dem(path, payload['vertices'])
+
+        if self.sidebar is not None:
+            self.update_mesh_panel()
+            self.update_dem_panel()
+        view.update()
 
     def show_error_dialog(self, title, message):
         dialog = QMessageBox(QMessageBox.Icon.Critical, title, message, QMessageBox.StandardButton.Ok, self)
@@ -3059,6 +3219,8 @@ class TerrainWindow(QMainWindow):
                        nav.worker, nav.catalog, nav.local):
             worker.cache_dir = cache
             worker.closing = False
+        if self.settings_dialog is not None:
+            self.settings_dialog.close()
         self.viewport.clear_scene()
         self.apply_settings(new_keys)
         self.sidebar.overview.set_tiles(self.viewport.tiles)
@@ -3521,7 +3683,7 @@ class TerrainWindow(QMainWindow):
         build_hs = menu.addAction(f'Build {export_noun}')
         build_hs.setEnabled(self.dem_job is None and not self.loading and (has_hs or has_sh))
         if not (has_hs or has_sh):
-            build_hs.setToolTip('Set hillshade_folder or sinkholes_folder in settings.yaml to export.')
+            build_hs.setToolTip('Set hillshade_folder or sinkholes_folder in File → Settings to export.')
         build_hs.triggered.connect(lambda checked: self.build_tile_hillshade(path))
         menu.addSeparator()
         menu.addAction('Close tile', lambda: self.close_tile(path)).setEnabled(not self.loading)
@@ -3802,7 +3964,7 @@ class TerrainWindow(QMainWindow):
             tooltip_parts.append(f'Sinkhole GeoJSON → {sh_folder}')
         hs_button.setToolTip(
             '\n'.join(tooltip_parts)
-            if tooltip_parts else 'Set hillshade_folder or sinkholes_folder in settings.yaml to export.'
+            if tooltip_parts else 'Set hillshade_folder or sinkholes_folder in File → Settings to export.'
         )
         if hs_enabled:
             hs_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -3853,7 +4015,7 @@ class TerrainWindow(QMainWindow):
             return
         if (kind == 'hillshade' and view.keys.hillshade_folder is None
                 and view.keys.sinkholes_folder is None):
-            self.show_toast('Set hillshade_folder or sinkholes_folder in settings.yaml to export.')
+            self.show_toast('Set hillshade_folder or sinkholes_folder in File → Settings to export.')
             return
         self.dem_job = view.tiles, path, None, kind
         self.update_dem_panel()

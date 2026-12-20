@@ -1,11 +1,16 @@
 """Plan and fetch transient Google satellite textures for existing LiDAR meshes."""
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
+import http.client
+from io import BytesIO
 import json
 import math
 import os
+import ssl
 import sys
-from threading import Lock
+from threading import Event, Lock
 from time import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -25,6 +30,8 @@ SATELLITE_PROVIDERS = {
 TILE_SIZE = 256
 MAX_ATLAS_TILES = 16
 MAX_ZOOM = 21
+DEFAULT_FETCH_WORKERS = 8
+MAX_RESPONSE_BYTES = 2 * 1024**2
 EARTH_CIRCUMFERENCE_M = 40_075_016.68557849
 HORIZONTAL_UNIT_METERS = {
     'meter': 1.0,
@@ -233,6 +240,8 @@ class SatelliteTexture:
     attribution: str
     expires: float
     zoom: int = 0
+    max_zoom: int | None = None
+    plan: AtlasPlan | None = None
 
 
 def _fit_world(lower, upper, lonlat):
@@ -334,13 +343,122 @@ def _redact_url(url):
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(redacted), parts.fragment))
 
 
+class _BufferedResponse:
+    def __init__(self, data, headers):
+        self._data = data
+        self.headers = headers
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self._data
+        return self._data[:size]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+class _HTTPSPool:
+    """Thread-safe keep-alive HTTP/HTTPS connection pool using the standard library."""
+
+    def __init__(self, max_connections=DEFAULT_FETCH_WORKERS):
+        self.max_connections = max(1, int(max_connections))
+        self._ssl_context = ssl.create_default_context()
+        self._lock = Lock()
+        self._idle = {}
+        self._closed = False
+
+    def _checkout(self, key, timeout):
+        with self._lock:
+            bucket = self._idle.get(key)
+            if bucket:
+                conn = bucket.pop()
+                conn.timeout = timeout
+                if conn.sock is not None:
+                    conn.sock.settimeout(timeout)
+                return conn, True
+        scheme, host, port = key
+        if scheme == 'https':
+            return http.client.HTTPSConnection(host, port, timeout=timeout, context=self._ssl_context), False
+        return http.client.HTTPConnection(host, port, timeout=timeout), False
+
+    def _checkin(self, key, conn):
+        with self._lock:
+            if self._closed:
+                conn.close()
+                return
+            bucket = self._idle.setdefault(key, deque())
+            if len(bucket) < self.max_connections:
+                bucket.append(conn)
+                return
+        conn.close()
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            buckets = list(self._idle.values())
+            self._idle.clear()
+        for bucket in buckets:
+            while bucket:
+                try:
+                    bucket.pop().close()
+                except OSError:
+                    pass
+
+    def __call__(self, request, timeout=8):
+        parts = urlsplit(request.full_url)
+        scheme = parts.scheme.lower()
+        if scheme not in ('http', 'https') or not parts.hostname:
+            return urlopen(request, timeout=timeout)
+        key = (scheme, parts.hostname, parts.port)
+        target = (parts.path or '/') + (f'?{parts.query}' if parts.query else '')
+        method = request.get_method()
+        headers = {k: v for k, v in request.header_items()}
+        headers.setdefault('Connection', 'keep-alive')
+        body = request.data
+
+        for attempt in range(2):
+            conn, reused = self._checkout(key, timeout)
+            try:
+                conn.request(method, target, body=body, headers=headers)
+                response = conn.getresponse()
+                data = response.read(MAX_RESPONSE_BYTES + 1)
+                status = response.status
+                reason = response.reason
+                resp_headers = response.headers
+                keep = (not response.will_close and len(data) <= MAX_RESPONSE_BYTES and status < 400)
+            except (http.client.HTTPException, OSError) as error:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                if reused and attempt == 0:
+                    continue
+                if isinstance(error, http.client.HTTPException):
+                    raise URLError(error) from None
+                raise
+            if keep:
+                self._checkin(key, conn)
+            else:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+            if status >= 400:
+                raise HTTPError(request.full_url, status, reason, resp_headers, BytesIO(data[:1024]))
+            return _BufferedResponse(data, resp_headers)
+        raise URLError('Connection pool retry exhausted')
+
+
 def request_image_data(opener, request, cancel, service):
     if cancel.is_set():
         return None
     try:
         with opener(request, timeout=8) as response:
-            data = response.read(2 * 1024**2 + 1)
-            if len(data) > 2 * 1024**2:
+            data = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(data) > MAX_RESPONSE_BYTES:
                 raise ValueError('Google Maps returned an oversized response.')
             headers = {
                 name: response.headers.get(name, '')
@@ -387,9 +505,10 @@ def _subtile_centers_xy(plan, tile_shift_xy):
 
 
 def assemble_atlas(plan, fetch, decode, attribution, expires, tile_cache=None, tile_shift_xy=None,
-                   horizontal_unit=None, camera_xy=None):
+                   horizontal_unit=None, camera_xy=None, max_workers=1, executor=None, max_zoom=None):
     pixels = np.empty((plan.rows * TILE_SIZE, plan.columns * TILE_SIZE, 4), dtype=np.uint8)
     centers, edge_m = _subtile_centers_xy(plan, tile_shift_xy) if tile_cache is not None else (None, 0.0)
+    missing = []
     for row in range(plan.rows):
         for column in range(plan.columns):
             tile_x, tile_y = plan.x + column, plan.y + row
@@ -400,7 +519,15 @@ def assemble_atlas(plan, fetch, decode, attribution, expires, tile_cache=None, t
                 tile_pixels, tile_expires, _ = cached
                 expires = min(expires, tile_expires)
                 pixels[y:y + TILE_SIZE, x:x + TILE_SIZE] = tile_pixels
-                continue
+            else:
+                missing.append((row, column, tile_x, tile_y))
+
+    if not missing:
+        return SatelliteTexture(pixels, plan.uv, attribution, expires, zoom=plan.zoom,
+                                max_zoom=max_zoom, plan=plan)
+
+    if max_workers <= 1 or len(missing) == 1:
+        for row, column, tile_x, tile_y in missing:
             response = fetch(tile_x, tile_y, plan.zoom)
             if response is None:
                 return None
@@ -410,17 +537,85 @@ def assemble_atlas(plan, fetch, decode, attribution, expires, tile_cache=None, t
             tile_expires, tile_cacheable = parse_cache_headers(headers, expires, now=now)
             expires = min(expires, tile_expires)
             tile_pixels = decode(data)
+            y, x = row * TILE_SIZE, column * TILE_SIZE
             pixels[y:y + TILE_SIZE, x:x + TILE_SIZE] = tile_pixels
             if tile_cache is not None and tile_cacheable and tile_expires > now:
-                tile_cache.put(key, centers[(column, row)], edge_m, horizontal_unit,
+                tile_cache.put((plan.zoom, tile_x, tile_y), centers[(column, row)], edge_m, horizontal_unit,
                                tile_pixels, tile_expires, attribution, camera_xy, now=now)
-    return SatelliteTexture(pixels, plan.uv, attribution, expires, zoom=plan.zoom)
+        return SatelliteTexture(pixels, plan.uv, attribution, expires, zoom=plan.zoom,
+                                max_zoom=max_zoom, plan=plan)
+
+    abort = Event()
+
+    def fetch_and_decode(item):
+        row, column, tile_x, tile_y = item
+        if abort.is_set():
+            return None
+        response = fetch(tile_x, tile_y, plan.zoom)
+        if response is None:
+            abort.set()
+            return None
+        data, headers = response
+        now = time()
+        tile_expires, tile_cacheable = parse_cache_headers(headers, expires, now=now)
+        tile_pixels = decode(data)
+        return row, column, tile_x, tile_y, tile_pixels, tile_expires, tile_cacheable, now
+
+    own_executor = executor is None
+    pool = ThreadPoolExecutor(max_workers=min(max_workers, len(missing))) if own_executor else executor
+    try:
+        futures = [pool.submit(fetch_and_decode, item) for item in missing]
+        results = []
+        first_error = None
+        cancelled = False
+        for future in as_completed(futures):
+            try:
+                result = future.result()
+            except Exception as error:
+                abort.set()
+                if first_error is None or (isinstance(error, TileNotFoundError)
+                                           and not isinstance(first_error, TileNotFoundError)):
+                    first_error = error
+            else:
+                if result is None:
+                    cancelled = True
+                else:
+                    results.append(result)
+        if first_error is not None:
+            raise first_error
+        if cancelled:
+            return None
+        for row, column, tile_x, tile_y, tile_pixels, tile_expires, tile_cacheable, now in results:
+            expires = min(expires, tile_expires)
+            y, x = row * TILE_SIZE, column * TILE_SIZE
+            pixels[y:y + TILE_SIZE, x:x + TILE_SIZE] = tile_pixels
+            if tile_cache is not None and tile_cacheable and tile_expires > now:
+                tile_cache.put((plan.zoom, tile_x, tile_y), centers[(column, row)], edge_m, horizontal_unit,
+                               tile_pixels, tile_expires, attribution, camera_xy, now=now)
+    finally:
+        if own_executor:
+            pool.shutdown(wait=True, cancel_futures=True)
+    return SatelliteTexture(pixels, plan.uv, attribution, expires, zoom=plan.zoom,
+                            max_zoom=max_zoom, plan=plan)
 
 
 class GoogleXYZ:
-    def __init__(self, decode, opener=urlopen):
+    def __init__(self, decode, opener=None, max_workers=None):
         self.decode = decode
-        self.opener = opener
+        self._pool = _HTTPSPool() if opener is None else None
+        self.opener = self._pool if opener is None else opener
+        if max_workers is None:
+            self.max_workers = DEFAULT_FETCH_WORKERS if opener is None else 1
+        else:
+            self.max_workers = max(1, int(max_workers))
+        self._executor = ThreadPoolExecutor(max_workers=self.max_workers) if self.max_workers > 1 else None
+
+    def close(self):
+        if self._executor is not None:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+            self._executor = None
+        if self._pool is not None:
+            self._pool.close()
 
     def texture(self, info, srs, cancel, plan=None, tile_cache=None, tile_shift_xy=None,
                 camera_xy=None, max_zoom=17, focus_xy=None, target_zoom=None):
@@ -439,6 +634,7 @@ class GoogleXYZ:
                     plan, fetch, self.decode, 'Satellite imagery', float('inf'),
                     tile_cache=tile_cache, tile_shift_xy=tile_shift_xy,
                     horizontal_unit=horizontal_unit, camera_xy=camera_xy,
+                    max_workers=self.max_workers, executor=self._executor,
                 )
             except TileNotFoundError:
                 if plan.zoom <= 0:
@@ -448,16 +644,32 @@ class GoogleXYZ:
             plan, fetch, self.decode, 'Satellite imagery', float('inf'),
             tile_cache=tile_cache, tile_shift_xy=tile_shift_xy,
             horizontal_unit=horizontal_unit, camera_xy=camera_xy,
+            max_workers=self.max_workers, executor=self._executor,
         )
 
 
 class GoogleSatellite:
-    def __init__(self, key, decode, opener=urlopen):
+    def __init__(self, key, decode, opener=None, max_workers=None):
         self.key = key
         self.decode = decode
-        self.opener = opener
+        self._pool = _HTTPSPool() if opener is None else None
+        self.opener = self._pool if opener is None else opener
+        if max_workers is None:
+            self.max_workers = DEFAULT_FETCH_WORKERS if opener is None else 1
+        else:
+            self.max_workers = max(1, int(max_workers))
+        self._executor = ThreadPoolExecutor(max_workers=self.max_workers) if self.max_workers > 1 else None
         self.session = ''
         self.session_expiry = 0
+        self._viewport_cache = {}
+
+    def close(self):
+        if self._executor is not None:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+            self._executor = None
+        if self._pool is not None:
+            self._pool.close()
+        self._viewport_cache.clear()
 
     def request(self, endpoint, query, cancel, body=None):
         if cancel.is_set():
@@ -466,6 +678,36 @@ class GoogleSatellite:
         request = Request(url, data=None if body is None else json.dumps(body).encode(),
                           headers={'Content-Type': 'application/json'} if body is not None else {})
         return request_image_data(self.opener, request, cancel, 'Google Maps Tile API')
+
+    def _viewport(self, query, plan, cancel):
+        bounds = plan.bounds
+        cache_key = (
+            self.session,
+            plan.zoom,
+            round(bounds['north'], 5),
+            round(bounds['south'], 5),
+            round(bounds['east'], 5),
+            round(bounds['west'], 5),
+        )
+        now = time()
+        cached = self._viewport_cache.get(cache_key)
+        if cached is not None:
+            attribution, viewport_expires, reported_max_zoom = cached
+            if viewport_expires > now:
+                return attribution, viewport_expires, reported_max_zoom
+            del self._viewport_cache[cache_key]
+        response = self.request('tile/v1/viewport', dict(query, zoom=plan.zoom, **bounds), cancel)
+        if response is None:
+            return None
+        now = time()
+        viewport_expires, viewport_cacheable = parse_cache_headers(response[1], self.session_expiry, now=now)
+        metadata = json.loads(response[0])
+        attribution = metadata['copyright']
+        zooms = [region['maxZoom'] for region in metadata.get('maxZoomRects', [])]
+        reported_max_zoom = max(zooms) if zooms else None
+        if viewport_cacheable and viewport_expires > now and isinstance(attribution, str) and attribution.strip():
+            self._viewport_cache[cache_key] = (attribution, viewport_expires, reported_max_zoom)
+        return attribution, viewport_expires, reported_max_zoom
 
     def texture(self, info, srs, cancel, plan=None, tile_cache=None, tile_shift_xy=None,
                 camera_xy=None, max_zoom=17, focus_xy=None, target_zoom=None):
@@ -482,25 +724,25 @@ class GoogleSatellite:
                 raise ValueError('Google Maps returned an unexpected tile size.')
             self.session_expiry = int(session['expiry'])
             self.session = session['session']
+            self._viewport_cache.clear()
         query = {'session': self.session}
-        response = self.request('tile/v1/viewport', dict(query, zoom=plan.zoom, **plan.bounds), cancel)
-        if response is None:
+        viewport = self._viewport(query, plan, cancel)
+        if viewport is None:
             return None
-        viewport_expires, _ = parse_cache_headers(response[1], self.session_expiry)
-        metadata = json.loads(response[0])
-        attribution = metadata['copyright']
+        attribution, viewport_expires, reported_max_zoom = viewport
         # The viewport may report several overlapping availability rectangles.
         # If all intersecting rectangles are coarser, request the coarser atlas.
-        zooms = [region['maxZoom'] for region in metadata.get('maxZoomRects', [])]
-        if zooms and max(zooms) < plan.zoom:
-            plan = plan_for_tile(info, srs, max_zoom=max(zooms), focus_xy=focus_xy)
-            response = self.request('tile/v1/viewport', dict(query, zoom=plan.zoom, **plan.bounds), cancel)
-            if response is None:
+        if reported_max_zoom is not None and reported_max_zoom < plan.zoom:
+            plan = plan_for_tile(info, srs, max_zoom=reported_max_zoom, focus_xy=focus_xy)
+            viewport = self._viewport(query, plan, cancel)
+            if viewport is None:
                 return None
-            viewport_expires, _ = parse_cache_headers(response[1], self.session_expiry)
-            attribution = json.loads(response[0])['copyright']
+            attribution, viewport_expires, next_max_zoom = viewport
+            if next_max_zoom is not None:
+                reported_max_zoom = min(reported_max_zoom, next_max_zoom)
         if not isinstance(attribution, str) or not attribution.strip():
             raise ValueError('Google Maps returned no imagery attribution.')
+
         def fetch(x, y, z):
             return self.request(f'v1/2dtiles/{z}/{x}/{y}', query, cancel)
 
@@ -511,6 +753,8 @@ class GoogleSatellite:
                     plan, fetch, self.decode, attribution, base_expires,
                     tile_cache=tile_cache, tile_shift_xy=tile_shift_xy,
                     horizontal_unit=horizontal_unit, camera_xy=camera_xy,
+                    max_workers=self.max_workers, executor=self._executor,
+                    max_zoom=reported_max_zoom,
                 )
             except TileNotFoundError:
                 if plan.zoom <= 0:
@@ -520,4 +764,6 @@ class GoogleSatellite:
             plan, fetch, self.decode, attribution, base_expires,
             tile_cache=tile_cache, tile_shift_xy=tile_shift_xy,
             horizontal_unit=horizontal_unit, camera_xy=camera_xy,
+            max_workers=self.max_workers, executor=self._executor,
+            max_zoom=reported_max_zoom,
         )

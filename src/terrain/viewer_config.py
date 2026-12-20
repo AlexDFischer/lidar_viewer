@@ -1,7 +1,16 @@
-"""Read the viewer configuration without importing Qt or PDAL."""
+"""Pydantic settings schema and YAML configuration helpers (no Qt or PDAL imports)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
 import math
 from pathlib import Path
+import re
 import sys
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from terrain.lidar_classes import CLASSES
 
 
 SIDEBAR_SECTIONS = (
@@ -9,12 +18,35 @@ SIDEBAR_SECTIONS = (
     'sinkhole_extraction', 'navigation',
 )
 
+SidebarSectionName = Literal[
+    'classifications', 'tile_overview', 'coordinates', 'jump_to_point', 'selected_point', 'triangulation',
+    'sinkhole_extraction', 'navigation',
+]
+
+SIDEBAR_SECTION_LABELS = {
+    'classifications': 'Classifications',
+    'tile_overview': 'Tile overview',
+    'coordinates': 'Coordinates',
+    'jump_to_point': 'Jump to point',
+    'selected_point': 'Selected point',
+    'triangulation': 'Triangulation',
+    'sinkhole_extraction': 'Sinkhole extraction',
+    'navigation': 'Navigation',
+}
+
 MESH_DEFAULTS = {'max_edge_length': 2., 'edge_spacing_ratio': 1.8, 'spacing_neighbors': 6}
 SINKHOLE_COLORMAPS = (
     'rainbow_4_reverse', 'gist_rainbow', 'viridis_reverse',
     'plasma_reverse', 'spring_reverse', 'winter_reverse', 'cool',
 )
+SinkholeColormap = Literal[
+    'rainbow_4_reverse', 'gist_rainbow', 'viridis_reverse',
+    'plasma_reverse', 'spring_reverse', 'winter_reverse', 'cool',
+]
 SINKHOLE_RASTERIZE_METHODS = ('1x1', '1x1+adj4', 'circle_sqrt2')
+SinkholeRasterizeMethod = Literal['1x1', '1x1+adj4', 'circle_sqrt2']
+CenterPickBackend = Literal['auto', 'python']
+
 SINKHOLE_DEFAULTS = {
     'resolution': 1.0,
     'rasterize_method': '1x1+adj4',
@@ -30,11 +62,6 @@ SINKHOLE_DEFAULTS = {
     'hillshade_overview_levels': [2, 4, 8, 16, 32],
 }
 
-
-def _source_label(source):
-    return source.name if isinstance(source, Path) else str(source)
-
-
 PROJECT_EXAMPLE_FILES = (
     'add_to_qgis.py',
     'sinkholes_layer_style.qml',
@@ -48,6 +75,680 @@ QGIS_DEFAULTS = {
     'sinkholes_style_file': None,
     'python_path': None,
 }
+
+MAX_POINT_SIZE = 64
+
+
+def _check_finite_number(value: Any, *, gt: float | None = None, ge: float | None = None,
+                         le: float | None = None) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError('must be a finite number')
+    result = float(value)
+    if gt is not None and not (result > gt and result <= sys.float_info.max):
+        raise ValueError(f'must be greater than {gt}')
+    if ge is not None and result < ge:
+        raise ValueError(f'must be at least {ge}')
+    if le is not None and result > le:
+        raise ValueError(f'must be at most {le}')
+    return result
+
+
+def _check_strict_int(value: Any, *, ge: int | None = None, le: int | None = None) -> int:
+    if type(value) is not int:
+        raise ValueError('must be an integer')
+    if ge is not None and value < ge:
+        raise ValueError(f'must be at least {ge}')
+    if le is not None and value > le:
+        raise ValueError(f'must be at most {le}')
+    return value
+
+
+def _check_optional_non_empty_str(value: Any, label: str = 'path') -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f'must be a {label} or null')
+    return value
+
+
+def default_sidebar_sections() -> list[SidebarSectionConfig]:
+    return [SidebarSectionConfig(section=name, expanded=True) for name in SIDEBAR_SECTIONS]
+
+
+def default_class_colors() -> dict[int, str]:
+    return {code: hex_color for code, (_, hex_color) in CLASSES.items()}
+
+
+class QgisSettings(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    project_file: str | None = Field(
+        default=None,
+        title='QGIS project file',
+        description=(
+            'Optional QGIS project (.qgz / .qgs) where Terrain automatically adds newly '
+            'exported hillshades and sinkhole GeoJSON layers. Relative paths resolve from '
+            'the settings.yaml directory. Leave empty to disable.'
+        ),
+        json_schema_extra={'widget': 'file', 'filter': 'QGIS projects (*.qgz *.qgs);;All files (*)'},
+    )
+    script: str | None = Field(
+        default=None,
+        title='QGIS integration script',
+        description=(
+            'Optional Python script for adding layers to QGIS. Leave empty to use Terrain\'s '
+            'bundled examples/add_to_qgis.py, or point to your own customized copy.'
+        ),
+        json_schema_extra={'widget': 'file', 'filter': 'Python scripts (*.py);;All files (*)'},
+    )
+    hillshades_group: str | None = Field(
+        default='hillshades',
+        title='QGIS hillshades group',
+        description='Layer group name in QGIS for exported hillshade rasters.',
+    )
+    sinkholes_group: str | None = Field(
+        default='sinkholes',
+        title='QGIS sinkholes group',
+        description='Layer group name in QGIS for exported sinkhole GeoJSON layers.',
+    )
+    sinkholes_style_file: str | None = Field(
+        default=None,
+        title='QGIS sinkholes style file',
+        description=(
+            'Optional .qml style file for exported sinkhole layers. Leave empty (null) to use '
+            'Terrain\'s bundled style, or select a custom .qml file.'
+        ),
+        json_schema_extra={
+            'widget': 'file',
+            'allow_empty': True,
+            'filter': 'QGIS styles (*.qml);;All files (*)',
+        },
+    )
+    python_path: str | None = Field(
+        default=None,
+        title='QGIS Python API path',
+        description=(
+            'Optional override for the QGIS Python API directory (e.g. /usr/share/qgis/python). '
+            'Leave empty to auto-detect.'
+        ),
+        json_schema_extra={'widget': 'dir'},
+    )
+
+    @field_validator('project_file', 'script', mode='before')
+    @classmethod
+    def _validate_file_path(cls, value: Any) -> str | None:
+        return _check_optional_non_empty_str(value, 'file path')
+
+    @field_validator('python_path', mode='before')
+    @classmethod
+    def _validate_python_path(cls, value: Any) -> str | None:
+        return _check_optional_non_empty_str(value, 'directory path')
+
+    @field_validator('hillshades_group', 'sinkholes_group', mode='before')
+    @classmethod
+    def _validate_group(cls, value: Any) -> str | None:
+        if value is not None and not isinstance(value, str):
+            raise ValueError('must be a string or null')
+        return value
+
+    @field_validator('sinkholes_style_file', mode='before')
+    @classmethod
+    def _validate_style(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError('must be a file path, empty string, or null')
+        return value if value.strip() else ''
+
+
+class SidebarSectionConfig(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    section: SidebarSectionName = Field(
+        title='Section',
+        description='Sidebar section identifier.',
+    )
+    expanded: bool = Field(
+        default=True,
+        title='Expanded',
+        description='Whether this sidebar section starts expanded.',
+    )
+
+    @field_validator('expanded', mode='before')
+    @classmethod
+    def _validate_expanded(cls, value: Any) -> bool:
+        if type(value) is not bool:
+            raise ValueError('expanded must be true or false')
+        return value
+
+
+class KeyBindingsSettings(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    forward: str = Field(default='T', title='Key: Move forward', description='Move camera forward along view direction.', json_schema_extra={'widget': 'key_sequence'})
+    backward: str = Field(default='G', title='Key: Move backward', description='Move camera backward along view direction.', json_schema_extra={'widget': 'key_sequence'})
+    horizontal_forward: str = Field(default='W', title='Key: Move forward (level)', description='Move camera forward horizontally.', json_schema_extra={'widget': 'key_sequence'})
+    horizontal_backward: str = Field(default='S', title='Key: Move backward (level)', description='Move camera backward horizontally.', json_schema_extra={'widget': 'key_sequence'})
+    strafe_left: str = Field(default='A', title='Key: Strafe left', description='Move camera horizontally left.', json_schema_extra={'widget': 'key_sequence'})
+    strafe_right: str = Field(default='D', title='Key: Strafe right', description='Move camera horizontally right.', json_schema_extra={'widget': 'key_sequence'})
+    rise: str = Field(default='R', title='Key: Rise', description='Move camera upward.', json_schema_extra={'widget': 'key_sequence'})
+    descend: str = Field(default='F', title='Key: Descend', description='Move camera downward.', json_schema_extra={'widget': 'key_sequence'})
+    look_left: str = Field(default='Left', title='Key: Look left', description='Yaw camera left.', json_schema_extra={'widget': 'key_sequence'})
+    look_right: str = Field(default='Right', title='Key: Look right', description='Yaw camera right.', json_schema_extra={'widget': 'key_sequence'})
+    look_up: str = Field(default='Up', title='Key: Look up', description='Pitch camera up.', json_schema_extra={'widget': 'key_sequence'})
+    look_down: str = Field(default='Down', title='Key: Look down', description='Pitch camera down.', json_schema_extra={'widget': 'key_sequence'})
+    fit_view: str = Field(default='Home', title='Key: Fit view', description='Fit the camera to the loaded scene.', json_schema_extra={'widget': 'key_sequence'})
+    top_view: str = Field(default='Shift+T', title='Key: Top view', description='Switch to a top-down overview of the scene.', json_schema_extra={'widget': 'key_sequence'})
+    cycle_colors: str = Field(default='C', title='Key: Cycle colors', description='Cycle point-cloud color modes.', json_schema_extra={'widget': 'key_sequence'})
+    ground_only: str = Field(default='Shift+G', title='Key: Ground only', description='Toggle showing ground returns only.', json_schema_extra={'widget': 'key_sequence'})
+    cycle_point_size: str = Field(default='P', title='Key: Cycle point size', description='Cycle through preset point sizes.', json_schema_extra={'widget': 'key_sequence'})
+    open_file: str = Field(default='Ctrl+O', title='Key: Open file', description='Open a LAS/LAZ file.', json_schema_extra={'widget': 'key_sequence'})
+    open_folder: str = Field(default='Ctrl+Shift+O', title='Key: Open folder', description='Open a project folder.', json_schema_extra={'widget': 'key_sequence'})
+    copy_coordinate: str = Field(default='Ctrl+C', title='Key: Copy coordinate', description='Copy the selected point\'s WGS 84 coordinate.', json_schema_extra={'widget': 'key_sequence'})
+    jump_to_point: str = Field(default='Ctrl+K', title='Key: Jump to point', description='Focus the Jump to point input.', json_schema_extra={'widget': 'key_sequence'})
+    toggle_orbit: str = Field(default='Ctrl+R', title='Key: Toggle orbit', description='Toggle orbit mode around the selected point.', json_schema_extra={'widget': 'key_sequence'})
+    toggle_faces: str = Field(default='Ctrl+F', title='Key: Toggle faces', description='Switch between points and triangulated faces.', json_schema_extra={'widget': 'key_sequence'})
+    build_dem: str = Field(default='Ctrl+D', title='Key: Build DEM', description='Build the bare-earth DEM for sinkhole extraction.', json_schema_extra={'widget': 'key_sequence'})
+    toggle_dem: str = Field(default='Ctrl+E', title='Key: Toggle DEM', description='Switch between points and the bare-earth DEM.', json_schema_extra={'widget': 'key_sequence'})
+    build_hillshade: str = Field(default='Ctrl+H', title='Key: Build hillshade & sinkholes', description='Export sinkhole-highlighted hillshade and GeoJSON.', json_schema_extra={'widget': 'key_sequence'})
+    toggle_satellite: str = Field(default='Ctrl+G', title='Key: Toggle satellite overlay', description='Toggle Google Maps satellite imagery.', json_schema_extra={'widget': 'key_sequence'})
+    close: str = Field(default='Ctrl+Q', title='Key: Quit', description='Quit Terrain.', json_schema_extra={'widget': 'key_sequence'})
+
+    @field_validator('*', mode='before')
+    @classmethod
+    def _validate_key_str(cls, value: Any) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError('must be a quoted shortcut string')
+        return value
+
+
+class TriangulationSettings(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    max_edge_length: float = Field(
+        default=2.0,
+        gt=0.0,
+        title='Triangulation max edge length',
+        description=(
+            'Hard upper limit on each triangle edge\'s 3D length in pass 1 and horizontal '
+            'length in pass 2 (in source XYZ units). Lower to leave wider gaps open; raise '
+            'to allow wider spans.'
+        ),
+        json_schema_extra={'step': 0.5, 'decimals': 3},
+    )
+    edge_spacing_ratio: float = Field(
+        default=1.8,
+        ge=1.0,
+        title='Triangulation edge spacing ratio',
+        description=(
+            'Multiplier applied to the smaller endpoint\'s local spacing estimate to compute '
+            'the local edge limit (must be >= 1.0). Raise this to fill small gaps without '
+            'raising the hard maximum edge length.'
+        ),
+        json_schema_extra={'step': 0.5, 'decimals': 2},
+    )
+    spacing_neighbors: int = Field(
+        default=6,
+        ge=1,
+        title='Triangulation spacing neighbors',
+        description=(
+            'Number of nearest distinct XY neighbors used to estimate local point spacing '
+            'at each vertex (positive integer).'
+        ),
+    )
+
+    @field_validator('max_edge_length', mode='before')
+    @classmethod
+    def _validate_max_edge_length(cls, value: Any) -> float:
+        return _check_finite_number(value, gt=0.0)
+
+    @field_validator('edge_spacing_ratio', mode='before')
+    @classmethod
+    def _validate_edge_spacing_ratio(cls, value: Any) -> float:
+        return _check_finite_number(value, ge=1.0)
+
+    @field_validator('spacing_neighbors', mode='before')
+    @classmethod
+    def _validate_spacing_neighbors(cls, value: Any) -> int:
+        return _check_strict_int(value, ge=1)
+
+
+class SinkholeExtractionSettings(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    resolution: float = Field(
+        default=1.0,
+        gt=0.0,
+        title='DEM resolution',
+        description='DEM grid cell size in source XY units (e.g. 1.0 = 1m on meter-based tiles).',
+        json_schema_extra={'step': 0.25, 'decimals': 3},
+    )
+    rasterize_method: SinkholeRasterizeMethod = Field(
+        default='1x1+adj4',
+        title='DEM rasterize method',
+        description=(
+            'How points are rasterized into DEM cells: 1x1 (strict cell min-Z), '
+            '1x1+adj4 (fill empty cells from 4 orthogonal neighbors), or '
+            'circle_sqrt2 (circular search matching PDAL writers.gdal).'
+        ),
+    )
+    classifications: list[int] = Field(
+        default_factory=lambda: [1, 2, 7, 9, 21],
+        title='DEM LAS classifications',
+        description='LAS classification codes (0–255) included when rasterizing the bare-earth DEM.',
+        json_schema_extra={'widget': 'las_classes'},
+    )
+    min_sinkhole_depth: float = Field(
+        default=0.3,
+        ge=0.0,
+        title='Minimum sinkhole depth',
+        description='Minimum depression maximum depth (in source Z units) to classify as a sinkhole.',
+        json_schema_extra={'step': 0.1, 'decimals': 3},
+    )
+    min_sinkhole_area: float = Field(
+        default=0.0,
+        ge=0.0,
+        title='Minimum sinkhole area',
+        description='Minimum depression area (in square source XY units) to classify as a sinkhole.',
+        json_schema_extra={'step': 1.0, 'decimals': 2},
+    )
+    min_depth_for_colormap: float = Field(
+        default=0.3,
+        gt=0.0,
+        title='Colormap min depth',
+        description='Lower bound of the logarithmic depth colormap (in source Z units).',
+        json_schema_extra={'step': 0.1, 'decimals': 3},
+    )
+    max_depth_for_colormap: float = Field(
+        default=6.0,
+        gt=0.0,
+        title='Colormap max depth',
+        description='Upper bound of the logarithmic depth colormap (in source Z units).',
+        json_schema_extra={'step': 0.5, 'decimals': 3},
+    )
+    colormap: SinkholeColormap = Field(
+        default='rainbow_4_reverse',
+        title='Sinkhole depth colormap',
+        description='Color ramp used to highlight sinkhole depth on DEM faces and hillshades.',
+    )
+    hillshade_z_factor: float = Field(
+        default=1.0,
+        gt=0.0,
+        title='Hillshade Z factor',
+        description='Vertical exaggeration factor for hillshade rendering.',
+        json_schema_extra={'step': 0.25, 'decimals': 3},
+    )
+    hillshade_azimuth: float = Field(
+        default=315.0,
+        title='Hillshade sun azimuth',
+        description='Sun azimuth angle in degrees clockwise from north (e.g. 315 = NW).',
+        json_schema_extra={'step': 15.0, 'decimals': 1},
+    )
+    hillshade_altitude: float = Field(
+        default=30.0,
+        ge=0.0,
+        le=90.0,
+        title='Hillshade sun altitude',
+        description='Sun elevation angle above the horizon in degrees (0 to 90).',
+        json_schema_extra={'step': 5.0, 'decimals': 1},
+    )
+    hillshade_overview_levels: list[int] = Field(
+        default_factory=lambda: [2, 4, 8, 16, 32],
+        title='Hillshade overview levels',
+        description='GeoTIFF overview pyramid decimation factors (comma-separated integers >= 2).',
+        json_schema_extra={'widget': 'int_list', 'min_item': 2},
+    )
+
+    @field_validator('resolution', 'min_depth_for_colormap', 'max_depth_for_colormap',
+                     'hillshade_z_factor', mode='before')
+    @classmethod
+    def _validate_positive_float(cls, value: Any) -> float:
+        return _check_finite_number(value, gt=0.0)
+
+    @field_validator('min_sinkhole_depth', 'min_sinkhole_area', mode='before')
+    @classmethod
+    def _validate_non_negative_float(cls, value: Any) -> float:
+        return _check_finite_number(value, ge=0.0)
+
+    @field_validator('hillshade_azimuth', mode='before')
+    @classmethod
+    def _validate_azimuth(cls, value: Any) -> float:
+        return _check_finite_number(value)
+
+    @field_validator('hillshade_altitude', mode='before')
+    @classmethod
+    def _validate_altitude(cls, value: Any) -> float:
+        return _check_finite_number(value, ge=0.0, le=90.0)
+
+    @field_validator('hillshade_overview_levels', mode='before')
+    @classmethod
+    def _validate_overview_levels(cls, value: Any) -> list[int]:
+        if not isinstance(value, list) or any(type(level) is not int or level < 2 for level in value):
+            raise ValueError('must be a list of integers >= 2')
+        return list(value)
+
+    @field_validator('classifications', mode='before')
+    @classmethod
+    def _validate_classifications(cls, value: Any) -> list[int]:
+        if (not isinstance(value, list) or not value
+                or any(type(code) is not int or not 0 <= code <= 255 for code in value)):
+            raise ValueError('must be a non-empty list of LAS codes 0..255')
+        return sorted(set(value))
+
+    @model_validator(mode='after')
+    def _validate_depth_range(self) -> SinkholeExtractionSettings:
+        if self.min_depth_for_colormap >= self.max_depth_for_colormap:
+            raise ValueError('min_depth_for_colormap must be less than max_depth_for_colormap')
+        return self
+
+
+class TerrainSettings(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    default_folder: str = Field(
+        default='downloads/',
+        title='Startup project folder',
+        description=(
+            'Default project folder opened at startup. Relative paths resolve from the '
+            'repository root. Only used in global settings.'
+        ),
+        json_schema_extra={'widget': 'dir', 'global_only': True},
+    )
+    dem_folder: str | None = Field(
+        default=None,
+        title='DEM GeoTIFF export folder',
+        description=(
+            'Optional directory where Terrain exports georeferenced GeoTIFF (.tif) DEMs. '
+            'Relative paths resolve from the settings.yaml directory. Leave empty to disable.'
+        ),
+        json_schema_extra={'widget': 'dir'},
+    )
+    hillshade_folder: str | None = Field(
+        default='hillshades/',
+        title='Hillshade export folder',
+        description=(
+            'Directory where Terrain writes sinkhole-highlighted hillshade GeoTIFFs '
+            '(<tile>_hillshade.tif). Relative paths resolve from the settings.yaml directory. '
+            'Leave empty to disable.'
+        ),
+        json_schema_extra={'widget': 'dir'},
+    )
+    sinkholes_folder: str | None = Field(
+        default=None,
+        title='Sinkholes GeoJSON export folder',
+        description=(
+            'Optional directory where Terrain exports extracted sinkhole points as GeoJSON '
+            '(<tile>.geojson). Relative paths resolve from the settings.yaml directory. '
+            'Leave empty to disable.'
+        ),
+        json_schema_extra={'widget': 'dir'},
+    )
+    qgis: QgisSettings = Field(
+        default_factory=QgisSettings,
+        title='QGIS integration',
+        description='Optional automatic layer import into a QGIS project.',
+    )
+    selection_radius_px: float = Field(
+        default=10.0,
+        gt=0.0,
+        title='Selection radius (px)',
+        description='Maximum distance from a left click to a point in screen pixels.',
+        json_schema_extra={'step': 1.0, 'decimals': 1},
+    )
+    point_size_px: int = Field(
+        default=3,
+        ge=1,
+        le=MAX_POINT_SIZE,
+        title='Point size (px)',
+        description=f'Diameter of points in Points view, in screen pixels (1 to {MAX_POINT_SIZE}).',
+    )
+    navigation_center_radius_px: float = Field(
+        default=10.0,
+        gt=0.0,
+        title='Navigation center radius (px)',
+        description='Prefer the nearest return to the vantage within this many pixels of screen center.',
+        json_schema_extra={'step': 1.0, 'decimals': 1},
+    )
+    center_pick_backend: CenterPickBackend = Field(
+        default='auto',
+        title='Center pick backend',
+        description='auto uses the compiled Rust center picker when available; python always uses NumPy.',
+    )
+    satellite_cache_tile_distances: float = Field(
+        default=10.0,
+        ge=0.0,
+        title='Satellite cache distance (tiles)',
+        description=(
+            'Maximum horizontal (XY) distance in Google Maps tile edge lengths from the camera '
+            'to a cached tile\'s center before its image is evicted from memory.'
+        ),
+        json_schema_extra={'step': 1.0, 'decimals': 1},
+    )
+    triangulation: TriangulationSettings = Field(
+        default_factory=TriangulationSettings,
+        title='Triangulation',
+        description='CPU terrain meshing thresholds.',
+    )
+    sinkhole_extraction: SinkholeExtractionSettings = Field(
+        default_factory=SinkholeExtractionSettings,
+        title='Sinkhole extraction',
+        description='Bare-earth DEM gridding, depression filling, and hillshade parameters.',
+    )
+    sidebar_sections: list[SidebarSectionConfig] = Field(
+        default_factory=default_sidebar_sections,
+        title='Sidebar sections',
+        description='Order and initial expanded state of sidebar panels.',
+        json_schema_extra={'widget': 'sidebar_sections'},
+    )
+    keys: KeyBindingsSettings = Field(
+        default_factory=KeyBindingsSettings,
+        title='Keyboard shortcuts',
+        description='Qt shortcut names (e.g. "W", "Up", "Shift+T", "Ctrl+O"). Each action needs a distinct binding.',
+    )
+    class_colors: dict[int, str] = Field(
+        default_factory=default_class_colors,
+        title='LAS classification colors',
+        description='LAS classification colors (codes 0–255) in "#RRGGBB" format.',
+        json_schema_extra={'widget': 'class_colors'},
+    )
+
+    @field_validator('default_folder', mode='before')
+    @classmethod
+    def _validate_default_folder(cls, value: Any) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError('must be a directory path')
+        return value
+
+    @field_validator('dem_folder', 'hillshade_folder', 'sinkholes_folder', mode='before')
+    @classmethod
+    def _validate_optional_dir(cls, value: Any) -> str | None:
+        return _check_optional_non_empty_str(value, 'directory path')
+
+    @field_validator('selection_radius_px', 'navigation_center_radius_px', mode='before')
+    @classmethod
+    def _validate_radius(cls, value: Any) -> float:
+        return _check_finite_number(value, gt=0.0)
+
+    @field_validator('point_size_px', mode='before')
+    @classmethod
+    def _validate_point_size(cls, value: Any) -> int:
+        return _check_strict_int(value, ge=1, le=MAX_POINT_SIZE)
+
+    @field_validator('satellite_cache_tile_distances', mode='before')
+    @classmethod
+    def _validate_satellite_cache_distance(cls, value: Any) -> float:
+        return _check_finite_number(value, ge=0.0)
+
+    @field_validator('sidebar_sections', mode='before')
+    @classmethod
+    def _validate_sidebar_sections(cls, value: Any) -> list[dict[str, Any]]:
+        if not isinstance(value, list):
+            raise ValueError('sidebar_sections must be a list')
+        seen: set[str] = set()
+        normalized: list[dict[str, Any]] = []
+        for index, entry in enumerate(value, start=1):
+            if isinstance(entry, SidebarSectionConfig):
+                data = entry.model_dump()
+            elif isinstance(entry, dict):
+                data = entry
+            else:
+                raise ValueError(
+                    f'sidebar_sections entry {index} needs a section and optional expanded flag'
+                )
+            section = data.get('section')
+            if section in seen:
+                raise ValueError(f'sidebar section {section!r} appears more than once')
+            if isinstance(section, str):
+                seen.add(section)
+            normalized.append(data)
+        return normalized
+
+    @field_validator('class_colors', mode='before')
+    @classmethod
+    def _validate_class_colors(cls, value: Any) -> dict[int, str]:
+        if not isinstance(value, dict):
+            raise ValueError('class_colors must map class codes to quoted "#RRGGBB" values')
+        result: dict[int, str] = {}
+        for key, color in value.items():
+            if type(key) is int:
+                code = key
+            elif isinstance(key, str) and re.fullmatch(r'[0-9]{1,3}', key):
+                code = int(key)
+            else:
+                raise ValueError(f'Invalid class_colors code {key!r}. Use an integer from 0 to 255.')
+            if not 0 <= code <= 255 or code in result:
+                raise ValueError(f'Class color code {code} must be unique and between 0 and 255.')
+            if not isinstance(color, str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
+                raise ValueError(f'Class {code} needs a quoted color in "#RRGGBB" format.')
+            result[code] = color.lower()
+        return result
+
+
+@dataclass(frozen=True)
+class SettingFieldSpec:
+    """Metadata for one leaf setting field discovered by introspecting TerrainSettings."""
+    path: str
+    field_info: Any
+    model_cls: type[BaseModel]
+    field_name: str
+    annotation: Any
+
+    @property
+    def extra(self) -> dict[str, Any]:
+        extra = self.field_info.json_schema_extra
+        return extra if isinstance(extra, dict) else {}
+
+    @property
+    def title(self) -> str:
+        return self.field_info.title or self.path.replace('_', ' ').replace('.', ' / ').capitalize()
+
+    @property
+    def description(self) -> str:
+        return self.field_info.description or ''
+
+
+def iter_setting_fields(model_cls: type[BaseModel] = TerrainSettings, prefix: str = '') -> list[SettingFieldSpec]:
+    """Walk a Pydantic settings model and return all leaf SettingFieldSpec entries in declaration order."""
+    specs: list[SettingFieldSpec] = []
+    for name, field_info in model_cls.model_fields.items():
+        path = f'{prefix}.{name}' if prefix else name
+        annotation = field_info.annotation
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            specs.extend(iter_setting_fields(annotation, path))
+        else:
+            specs.append(SettingFieldSpec(
+                path=path,
+                field_info=field_info,
+                model_cls=model_cls,
+                field_name=name,
+                annotation=annotation,
+            ))
+    return specs
+
+
+def _nested_model_keys(model_cls: type[BaseModel] = TerrainSettings) -> dict[str, type[BaseModel]]:
+    return {
+        name: info.annotation
+        for name, info in model_cls.model_fields.items()
+        if isinstance(info.annotation, type) and issubclass(info.annotation, BaseModel)
+    }
+
+
+def overridden_paths(mapping: dict[str, Any], model_cls: type[BaseModel] = TerrainSettings,
+                     prefix: str = '') -> set[str]:
+    """Return dotted leaf field paths explicitly present in a project override mapping."""
+    if not isinstance(mapping, dict):
+        return set()
+    nested_models = _nested_model_keys(model_cls)
+    paths: set[str] = set()
+    for key, value in mapping.items():
+        path = f'{prefix}.{key}' if prefix else str(key)
+        if key in nested_models and isinstance(value, dict):
+            paths.update(overridden_paths(value, nested_models[key], path))
+        else:
+            paths.add(path)
+    return paths
+
+
+def get_nested_value(mapping: dict[str, Any], path: str, default: Any = None) -> Any:
+    current: Any = mapping
+    for part in path.split('.'):
+        if not isinstance(current, dict) or part not in current:
+            return default
+        current = current[part]
+    return current
+
+
+def set_nested_value(mapping: dict[str, Any], path: str, value: Any) -> None:
+    parts = path.split('.')
+    current = mapping
+    for part in parts[:-1]:
+        child = current.get(part)
+        if not isinstance(child, dict):
+            child = {}
+            current[part] = child
+        current = child
+    current[parts[-1]] = value
+
+
+def delete_nested_value(mapping: dict[str, Any], path: str) -> None:
+    parts = path.split('.')
+    stack: list[tuple[dict[str, Any], str]] = []
+    current = mapping
+    for part in parts[:-1]:
+        child = current.get(part)
+        if not isinstance(child, dict):
+            return
+        stack.append((current, part))
+        current = child
+    current.pop(parts[-1], None)
+    for parent, part in reversed(stack):
+        if not parent[part]:
+            parent.pop(part, None)
+
+
+def format_validation_error(error: ValidationError, label: str = '') -> str:
+    lines = []
+    for item in error.errors():
+        loc = '.'.join(str(part) for part in item.get('loc', ()))
+        msg = item.get('msg', 'invalid value')
+        if msg.startswith('Value error, '):
+            msg = msg[len('Value error, '):]
+        prefix = f'{label}: ' if label else ''
+        lines.append(f'{prefix}{loc}: {msg}' if loc else f'{prefix}{msg}')
+    return '\n'.join(lines) if lines else str(error)
+
+
+def parse_settings_model(content: dict[str, Any], label: str = '') -> TerrainSettings:
+    """Validate a raw settings dict into a TerrainSettings Pydantic model."""
+    try:
+        return TerrainSettings.model_validate(content)
+    except ValidationError as error:
+        raise ValueError(format_validation_error(error, label)) from error
+
+
+def _source_label(source):
+    return source.name if isinstance(source, Path) else str(source)
 
 
 def folder_settings_template(global_settings_path):
@@ -110,6 +811,17 @@ def read_settings(path, *, allow_empty=False):
     return content
 
 
+def write_settings(path, data: dict[str, Any], *, header_comment: str | None = None) -> Path:
+    import yaml
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = yaml.safe_dump(data, sort_keys=False, allow_unicode=True) if data else ''
+    text = f'{header_comment.rstrip()}\n\n{body}' if header_comment and body else (header_comment or body)
+    path.write_text(text, encoding='utf-8')
+    return path
+
+
 def merge_settings(base, override):
     merged = dict(base)
     for key, value in override.items():
@@ -137,9 +849,11 @@ def load_folder_settings(global_path, folder=None, *, global_content=None):
 
 def default_folder(content, path):
     value = content.get('default_folder', 'downloads/')
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f'{path.name}: default_folder must be a directory path.')
-    return (path.resolve().parent / Path(value).expanduser()).resolve()
+    try:
+        validated = TerrainSettings.model_validate({'default_folder': value}).default_folder
+    except ValidationError as error:
+        raise ValueError(f'{path.name}: default_folder must be a directory path.') from error
+    return (path.resolve().parent / Path(validated).expanduser()).resolve()
 
 
 def _optional_folder(content, path, key):
@@ -147,9 +861,11 @@ def _optional_folder(content, path, key):
     if value is None:
         return None
     label = _source_label(path)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f'{label}: {key} must be a directory path or null.')
-    return (Path(path).resolve().parent / Path(value).expanduser()).resolve()
+    try:
+        validated = getattr(TerrainSettings.model_validate({key: value}), key)
+    except ValidationError as error:
+        raise ValueError(f'{label}: {key} must be a directory path or null.') from error
+    return (Path(path).resolve().parent / Path(validated).expanduser()).resolve()
 
 
 def dem_folder(content, path):
@@ -171,36 +887,26 @@ def qgis_settings(content, path):
     values = content.get('qgis', {})
     if values is None:
         values = {}
-    if not isinstance(values, dict) or values.keys() - QGIS_DEFAULTS.keys():
+    if not isinstance(values, dict):
         raise ValueError(f'{label}: qgis must contain only {", ".join(QGIS_DEFAULTS)}.')
-    result = {**QGIS_DEFAULTS, **values}
+    try:
+        model = QgisSettings.model_validate(values)
+    except ValidationError as error:
+        raise ValueError(f'{label}: qgis: {format_validation_error(error)}') from error
+    result = model.model_dump()
     base_dir = Path(path).resolve().parent
 
     for key in ('project_file', 'script'):
         value = result[key]
         if value is not None:
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f'{label}: qgis.{key} must be a file path or null.')
             result[key] = str((base_dir / Path(value).expanduser()).resolve())
 
-    for key in ('hillshades_group', 'sinkholes_group'):
-        group = result[key]
-        if group is not None and not isinstance(group, str):
-            raise ValueError(f'{label}: qgis.{key} must be a string or null.')
-
     style = result['sinkholes_style_file']
-    if style is not None:
-        if not isinstance(style, str):
-            raise ValueError(f'{label}: qgis.sinkholes_style_file must be a file path, empty string, or null.')
-        if style.strip():
-            result['sinkholes_style_file'] = str((base_dir / Path(style).expanduser()).resolve())
-        else:
-            result['sinkholes_style_file'] = ''
+    if style is not None and style.strip():
+        result['sinkholes_style_file'] = str((base_dir / Path(style).expanduser()).resolve())
 
     py_path = result['python_path']
     if py_path is not None:
-        if not isinstance(py_path, str) or not py_path.strip():
-            raise ValueError(f'{label}: qgis.python_path must be a directory path or null.')
         result['python_path'] = str(Path(py_path).expanduser())
 
     return result
@@ -213,37 +919,31 @@ def folder_cache(folder):
 def center_pick_backend(content, path):
     label = _source_label(path)
     backend = content.get('center_pick_backend', 'auto')
-    if backend not in ('auto', 'python'):
-        raise ValueError(f'{label}: center_pick_backend must be auto or python.')
-    return backend
+    try:
+        return TerrainSettings.model_validate({'center_pick_backend': backend}).center_pick_backend
+    except ValidationError as error:
+        raise ValueError(f'{label}: center_pick_backend must be auto or python.') from error
 
 
 def satellite_cache_tile_distances(content, path):
     label = _source_label(path)
     distance = content.get('satellite_cache_tile_distances', 10)
-    if type(distance) not in (int, float) or not math.isfinite(distance) or distance < 0:
-        raise ValueError(f'{label}: satellite_cache_tile_distances must be a non-negative finite number.')
-    return float(distance)
+    try:
+        return TerrainSettings.model_validate(
+            {'satellite_cache_tile_distances': distance}
+        ).satellite_cache_tile_distances
+    except ValidationError as error:
+        raise ValueError(f'{label}: satellite_cache_tile_distances must be a non-negative finite number.') from error
 
 
 def sidebar_sections(content, path):
     label = _source_label(path)
     entries = content.get('sidebar_sections', [])
-    if not isinstance(entries, list):
-        raise ValueError(f'{label}: sidebar_sections must be a list.')
-    configured = {}
-    for index, entry in enumerate(entries, start=1):
-        if not isinstance(entry, dict) or entry.keys() - {'section', 'expanded'}:
-            raise ValueError(f'{label}: sidebar_sections entry {index} needs a section and optional expanded flag.')
-        section = entry.get('section')
-        if section not in SIDEBAR_SECTIONS:
-            raise ValueError(f'{label}: unknown sidebar section {section!r} in entry {index}.')
-        if section in configured:
-            raise ValueError(f'{label}: sidebar section {section!r} appears more than once.')
-        expanded = entry.get('expanded', True)
-        if not isinstance(expanded, bool):
-            raise ValueError(f'{label}: expanded must be true or false for sidebar section {section!r}.')
-        configured[section] = expanded
+    try:
+        parsed = TerrainSettings.model_validate({'sidebar_sections': entries}).sidebar_sections
+    except ValidationError as error:
+        raise ValueError(f'{label}: sidebar_sections: {format_validation_error(error)}') from error
+    configured = {entry.section: entry.expanded for entry in parsed}
     for section in SIDEBAR_SECTIONS:
         configured.setdefault(section, True)
     return tuple(configured.items())
@@ -251,65 +951,19 @@ def sidebar_sections(content, path):
 
 def mesh_settings(content, source):
     values = content.get('triangulation', {})
-    if not isinstance(values, dict) or values.keys() - MESH_DEFAULTS.keys():
+    if not isinstance(values, dict):
         raise ValueError(f'{source}: triangulation must contain only {", ".join(MESH_DEFAULTS)}.')
-    result = {**MESH_DEFAULTS, **values}
-    for key in ('max_edge_length', 'edge_spacing_ratio'):
-        value = result[key]
-        if type(value) not in (int, float) or not 0 < value <= sys.float_info.max:
-            raise ValueError(f'{source}: triangulation.{key} must be a finite positive number.')
-        result[key] = float(value)
-    if result['edge_spacing_ratio'] < 1:
-        raise ValueError(f'{source}: triangulation.edge_spacing_ratio must be at least 1.')
-    count = result['spacing_neighbors']
-    if type(count) is not int or count < 1:
-        raise ValueError(f'{source}: triangulation.spacing_neighbors must be a positive integer.')
-    return result
+    try:
+        return TriangulationSettings.model_validate(values).model_dump()
+    except ValidationError as error:
+        raise ValueError(f'{source}: triangulation: {format_validation_error(error)}') from error
 
 
 def sinkhole_settings(content, source):
     values = content.get('sinkhole_extraction', {})
-    if not isinstance(values, dict) or values.keys() - SINKHOLE_DEFAULTS.keys():
+    if not isinstance(values, dict):
         raise ValueError(f'{source}: sinkhole_extraction must contain only {", ".join(SINKHOLE_DEFAULTS)}.')
-    result = {**SINKHOLE_DEFAULTS, **values}
-    for key in ('resolution', 'min_depth_for_colormap', 'max_depth_for_colormap', 'hillshade_z_factor'):
-        value = result[key]
-        if type(value) not in (int, float) or not 0 < value <= sys.float_info.max:
-            raise ValueError(f'{source}: sinkhole_extraction.{key} must be a finite positive number.')
-        result[key] = float(value)
-    if result['min_depth_for_colormap'] >= result['max_depth_for_colormap']:
-        raise ValueError(
-            f'{source}: sinkhole_extraction.min_depth_for_colormap must be less than max_depth_for_colormap.')
-    for key in ('min_sinkhole_depth', 'min_sinkhole_area'):
-        value = result[key]
-        if type(value) not in (int, float) or not 0 <= value <= sys.float_info.max:
-            raise ValueError(f'{source}: sinkhole_extraction.{key} must be a finite non-negative number.')
-        result[key] = float(value)
-    azimuth = result['hillshade_azimuth']
-    if type(azimuth) not in (int, float) or not math.isfinite(azimuth):
-        raise ValueError(f'{source}: sinkhole_extraction.hillshade_azimuth must be a finite number.')
-    result['hillshade_azimuth'] = float(azimuth)
-    altitude = result['hillshade_altitude']
-    if type(altitude) not in (int, float) or not 0.0 <= altitude <= 90.0:
-        raise ValueError(f'{source}: sinkhole_extraction.hillshade_altitude must be between 0 and 90.')
-    result['hillshade_altitude'] = float(altitude)
-    levels = result['hillshade_overview_levels']
-    if (not isinstance(levels, list)
-            or any(type(level) is not int or level < 2 for level in levels)):
-        raise ValueError(
-            f'{source}: sinkhole_extraction.hillshade_overview_levels must be a list of integers >= 2.')
-    result['hillshade_overview_levels'] = list(levels)
-    classes = result['classifications']
-    if (not isinstance(classes, list) or not classes
-            or any(type(code) is not int or not 0 <= code <= 255 for code in classes)):
-        raise ValueError(f'{source}: sinkhole_extraction.classifications must be a non-empty list of LAS codes 0..255.')
-    result['classifications'] = sorted(set(classes))
-    colormap = result['colormap']
-    if colormap not in SINKHOLE_COLORMAPS:
-        raise ValueError(
-            f'{source}: sinkhole_extraction.colormap must be one of {", ".join(SINKHOLE_COLORMAPS)}.')
-    method = result['rasterize_method']
-    if method not in SINKHOLE_RASTERIZE_METHODS:
-        raise ValueError(
-            f'{source}: sinkhole_extraction.rasterize_method must be one of {", ".join(SINKHOLE_RASTERIZE_METHODS)}.')
-    return result
+    try:
+        return SinkholeExtractionSettings.model_validate(values).model_dump()
+    except ValidationError as error:
+        raise ValueError(f'{source}: sinkhole_extraction: {format_validation_error(error)}') from error

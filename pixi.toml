@@ -16,6 +16,7 @@ libpdal-core = ">=2.10,<3"
 proj = ">=9,<10"
 sdl2 = ">=2,<3"
 rust = ">=1.100.1,<1.101"
+pydantic = ">=2.14.4,<3"
 
 [activation.env]
 PYTHONPATH = "$PIXI_PROJECT_ROOT/src"
