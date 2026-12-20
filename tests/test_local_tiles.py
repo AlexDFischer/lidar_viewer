@@ -24,7 +24,7 @@ def write_tile(path, west, east):
 class LocalTileIndexTests(unittest.TestCase):
     def test_startup_catalog_can_be_scoped_to_selected_folders(self):
         with TemporaryDirectory() as folder:
-            root = Path(folder)
+            root = Path(folder).resolve()
             cache = root / 'cache'
             project = root / 'project'
             old = root / 'other'
@@ -51,7 +51,7 @@ class LocalTileIndexTests(unittest.TestCase):
 
     def test_remembered_folder_bounds_and_crs_match_without_rereading_headers(self):
         with TemporaryDirectory() as folder:
-            root = Path(folder)
+            root = Path(folder).resolve()
             downloads = root / 'downloads'
             downloads.mkdir()
             cache = root / 'cache'

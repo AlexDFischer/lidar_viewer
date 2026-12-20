@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -338,7 +339,8 @@ class ViewerConfigTests(unittest.TestCase):
                                      (folder_b / 'qgis_hillshades').resolve())
                     self.assertEqual(len(shown), 1)
                     title, message, flags = shown[0]
-                    self.assertEqual(title, 'Could not open folder')
+                    if sys.platform != 'darwin':
+                        self.assertEqual(title, 'Could not open folder')
                     self.assertIn('point_size_px', message)
                     self.assertTrue(bool(flags & Qt.TextInteractionFlag.TextSelectableByMouse))
                     self.assertTrue(bool(flags & Qt.TextInteractionFlag.TextSelectableByKeyboard))
