@@ -243,6 +243,23 @@ void main() {
     gl_FragColor = vec4(shade * baseColor, 1.0);
 }
 '''
+CAVE_VERTEX_SHADER = b'''#version 120
+attribute vec3 xyz;
+attribute vec4 color;
+uniform mat4 camera;
+varying vec4 vColor;
+void main() {
+    vColor = color;
+    gl_Position = camera * vec4(xyz, 1.0);
+}
+'''
+CAVE_FRAGMENT_SHADER = b'''#version 120
+uniform float alpha;
+varying vec4 vColor;
+void main() {
+    gl_FragColor = vec4(vColor.rgb, vColor.a * alpha);
+}
+'''
 
 
 def face_color_indices(faces, point_classes, rarity_rank):
@@ -292,7 +309,9 @@ class Renderer:
             ('ActiveTexture', None, [u]), ('BindTexture', None, [u,u]), ('TexParameteri', None, [u,u,i]),
             ('TexImage2D', None, [u,i,i,i,i,i,u,u,p]),
             ('TexSubImage2D', None, [u,i,i,i,i,i,u,u,p]),
-            ('PointSize', None, [f]), ('ReadPixels', None, [i,i,i,i,u,u,p]),
+            ('PointSize', None, [f]), ('LineWidth', None, [f]),
+            ('BlendFunc', None, [u, u]), ('DepthMask', None, [C.c_ubyte]),
+            ('ReadPixels', None, [i,i,i,i,u,u,p]),
         ]:
             address = lookup(('gl' + name).encode())
             if not address:
@@ -322,6 +341,12 @@ class Renderer:
         self.dem_blocks = None
         self.dem_count = 0
         self.dem_depth_params = (0.3, math.log(0.3), 1.0 / (math.log(6.0) - math.log(0.3)))
+        self.cave_program = 0
+        self.cave_line_buffer = C.c_uint()
+        self.cave_line_count = 0
+        self.cave_passage_buffer = C.c_uint()
+        self.cave_passage_count = 0
+        self.cave_marker_buffer = C.c_uint()
         self.satellite_textures = [C.c_uint(), C.c_uint(), C.c_uint()]
         self.satellite_layers = [None, None, None]
         self.filter_classes = False
@@ -432,6 +457,122 @@ class Renderer:
             self.dem_buffer.value = 0
         self.dem_blocks = None
         self.dem_count = 0
+
+    def clear_cave(self):
+        for buf in (self.cave_line_buffer, self.cave_passage_buffer, self.cave_marker_buffer):
+            if buf.value:
+                self.DeleteBuffers(1, C.byref(buf))
+                buf.value = 0
+        self.cave_line_count = 0
+        self.cave_passage_count = 0
+
+    def _ensure_cave_program(self):
+        if not self.cave_program:
+            self.cave_program = self.compile_program(
+                CAVE_VERTEX_SHADER, CAVE_FRAGMENT_SHADER,
+                locations=((b'xyz', self.attributes[0][0]),
+                           (b'color', self.attributes[1][0])),
+            )
+            self.cave_camera = self.GetUniformLocation(self.cave_program, b'camera')
+            self.cave_alpha = self.GetUniformLocation(self.cave_program, b'alpha')
+
+    def upload_cave(self, line_vertices, passage_vertices=None):
+        self._ensure_cave_program()
+        self.clear_cave()
+        line_vertices = np.ascontiguousarray(line_vertices)
+        if len(line_vertices):
+            buf = C.c_uint()
+            self.GenBuffers(1, C.byref(buf))
+            try:
+                self.BindBuffer(0x8892, buf)
+                self.BufferData(0x8892, line_vertices.nbytes, line_vertices.ctypes.data, 0x88e4)
+                self.check_error('cave centerline upload')
+            except Exception:
+                self.DeleteBuffers(1, C.byref(buf))
+                raise
+            self.cave_line_buffer = buf
+            self.cave_line_count = len(line_vertices)
+        if passage_vertices is not None and len(passage_vertices):
+            passage_vertices = np.ascontiguousarray(passage_vertices)
+            buf = C.c_uint()
+            self.GenBuffers(1, C.byref(buf))
+            try:
+                self.BindBuffer(0x8892, buf)
+                self.BufferData(0x8892, passage_vertices.nbytes, passage_vertices.ctypes.data, 0x88e4)
+                self.check_error('cave passage upload')
+            except Exception:
+                self.DeleteBuffers(1, C.byref(buf))
+                raise
+            self.cave_passage_buffer = buf
+            self.cave_passage_count = len(passage_vertices)
+        self.BindBuffer(0x8892, self.buffer)
+
+    def draw_cave(self, camera, *, show_passages=False, xray=True, line_width=2.0,
+                  selected_xyz=None, pixel_ratio=1.0):
+        if not self.cave_program or (not self.cave_line_count and not self.cave_passage_count):
+            return 0
+        self.UseProgram(self.cave_program)
+        self.UniformMatrix4fv(self.cave_camera, 1, 0, camera.ctypes.data)
+        self.EnableVertexAttribArray(self.attributes[0][0])
+        self.EnableVertexAttribArray(self.attributes[1][0])
+        self.DisableVertexAttribArray(self.attributes[2][0]) if hasattr(self, 'DisableVertexAttribArray') else None
+
+        drawn = 0
+        # 1. Depth-tested passage walls (optional)
+        if show_passages and self.cave_passage_count and self.cave_passage_buffer.value:
+            self.BindBuffer(0x8892, self.cave_passage_buffer)
+            self.VertexAttribPointer(self.attributes[0][0], 3, 0x1406, 0, 16, C.c_void_p(0))
+            self.VertexAttribPointer(self.attributes[1][0], 4, 0x1401, 1, 16, C.c_void_p(12))
+            self.Enable(0x0b71)  # GL_DEPTH_TEST
+            self.Enable(0x0be2)  # GL_BLEND
+            self.BlendFunc(0x0302, 0x0303)
+            self.Uniform1f(self.cave_alpha, 0.85)
+            self.DrawArrays(0x0004, 0, self.cave_passage_count)
+            self.Disable(0x0be2)
+            drawn += self.cave_passage_count // 3
+
+        # 2. Centerlines (depth-tested full brightness + optional X-ray ghost pass behind terrain)
+        if self.cave_line_count and self.cave_line_buffer.value:
+            self.BindBuffer(0x8892, self.cave_line_buffer)
+            self.VertexAttribPointer(self.attributes[0][0], 3, 0x1406, 0, 16, C.c_void_p(0))
+            self.VertexAttribPointer(self.attributes[1][0], 4, 0x1401, 1, 16, C.c_void_p(12))
+            self.LineWidth(max(1.0, float(line_width) * float(pixel_ratio)))
+            if xray:
+                self.Disable(0x0b71)  # GL_DEPTH_TEST
+                self.DepthMask(0)
+                self.Enable(0x0be2)  # GL_BLEND
+                self.BlendFunc(0x0302, 0x0303)
+                self.Uniform1f(self.cave_alpha, 0.45)
+                self.DrawArrays(0x0001, 0, self.cave_line_count)
+                self.Disable(0x0be2)
+                self.DepthMask(1)
+                self.Enable(0x0b71)
+            self.Uniform1f(self.cave_alpha, 1.0)
+            self.DrawArrays(0x0001, 0, self.cave_line_count)
+            self.LineWidth(1.0)
+            drawn += self.cave_line_count // 2
+
+        # 3. Selected station highlight marker
+        if selected_xyz is not None:
+            marker = np.zeros(2, dtype=[('xyz', np.float32, 3), ('color', np.uint8, 4)])
+            marker['xyz'] = np.asarray(selected_xyz, dtype=np.float32)
+            marker['color'][0] = (9, 15, 22, 255)
+            marker['color'][1] = (255, 220, 51, 255)
+            if not self.cave_marker_buffer.value:
+                self.GenBuffers(1, C.byref(self.cave_marker_buffer))
+            self.BindBuffer(0x8892, self.cave_marker_buffer)
+            self.BufferData(0x8892, marker.nbytes, marker.ctypes.data, 0x88e8)
+            self.VertexAttribPointer(self.attributes[0][0], 3, 0x1406, 0, 16, C.c_void_p(0))
+            self.VertexAttribPointer(self.attributes[1][0], 4, 0x1401, 1, 16, C.c_void_p(12))
+            self.Disable(0x0b71)
+            self.Uniform1f(self.cave_alpha, 1.0)
+            for idx, size in ((0, 10.0), (1, 6.0)):
+                self.PointSize(size * float(pixel_ratio))
+                self.DrawArrays(0x0000, idx, 1)
+            self.Enable(0x0b71)
+
+        self.BindBuffer(0x8892, self.buffer)
+        return drawn
 
     def clear_tile(self):
         self.set_satellite(None)
@@ -581,6 +722,9 @@ class Renderer:
 
     def close(self):
         self.clear_tile()
+        self.clear_cave()
+        if self.cave_program:
+            self.DeleteProgram(self.cave_program)
         if self.mesh_program:
             self.DeleteProgram(self.mesh_program)
         if self.dem_program:

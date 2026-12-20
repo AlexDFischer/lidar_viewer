@@ -84,7 +84,7 @@ class ViewerConfigTests(unittest.TestCase):
         self.assertEqual(sidebar_sections({'sidebar_sections': entries}, config), (
             ('navigation', False), ('coordinates', True), ('classifications', True),
             ('tile_overview', True), ('jump_to_point', True), ('selected_point', True),
-            ('triangulation', True), ('sinkhole_extraction', True),
+            ('triangulation', True), ('sinkhole_extraction', True), ('cave_surveys', True),
         ))
 
     def test_invalid_sidebar_configuration(self):

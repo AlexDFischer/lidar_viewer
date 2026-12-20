@@ -70,6 +70,11 @@ from yale.satellite import (
     save_satellite_options, zoom_for_distance,
 )
 from yale.spatial_tiles import Blocks, source_row_dtype, source_rows_path, spatial_path
+from yale.compass import (
+    CAVE_LINE_VERTEX, FEET_TO_METERS, build_centerline_vertices, build_passage_vertices,
+    copy_survey_to_folder, discover_project_surveys, find_referencing_mak, is_cave_survey_path,
+    load_compass_survey, pick_station, project_survey_to_scene, remove_survey_from_folder,
+)
 from yale.sinkhole_colormaps import colormap_rgb
 from yale.sinkholes import build_dem_mesh, cached_dem, dem_path, load_dem_data
 from yale.tile_scene import ScenePicker, TileBounds, tile_contains_xy, tile_extents, tile_matrix
@@ -1451,7 +1456,12 @@ class TileOverview(QWidget):
         self.tiles = {}
         self.in_view = ()
         self.ground_radius = None
+        self.cave_segments_xy = None
         self.projected_map = self.map_background = None
+
+    def set_cave_segments(self, segments_xy):
+        self.cave_segments_xy = segments_xy
+        self.update()
 
     def set_tiles(self, tiles):
         self.tiles = tiles
@@ -1547,6 +1557,14 @@ class TileOverview(QWidget):
                 painter.setBrush(QColor('#4ade80'))
                 painter.drawPolygon(QPolygonF([project(x + shift[0], y + shift[1]) for x, y in footprint]))
         painter.restore()
+        if self.cave_segments_xy is not None and len(self.cave_segments_xy):
+            painter.save()
+            painter.setPen(QPen(QColor('#00d4ff'), 1.25))
+            # Downsample very dense surveys slightly in the small overview widget if needed.
+            segs = self.cave_segments_xy
+            for x0, y0, x1, y1 in segs:
+                painter.drawLine(project(float(x0), float(y0)), project(float(x1), float(y1)))
+            painter.restore()
         marker = project(*self.eye)
         painter.setPen(QPen(QColor('#111b22'), 1))
         painter.setBrush(QColor('#ffc85c'))
@@ -1640,7 +1658,11 @@ class ElidedLabel(QLabel):
 class Sidebar(QScrollArea):
     hidden_changed = Signal(object)
     coordinate_copied = Signal(str)
+    field_value_copied = Signal(str)
     jump_requested = Signal(str)
+    cave_toggled = Signal(object, bool)
+    cave_fit_requested = Signal(object)
+    cave_remove_requested = Signal(object)
 
     def __init__(self, keys):
         super().__init__()
@@ -1710,6 +1732,34 @@ class Sidebar(QScrollArea):
 
         self.selection = SidebarSection('Selected point')
         selection_layout = QVBoxLayout(self.selection.body)
+        self._copy_shortcut_label = keys.label('copy_coordinate')
+        self._station_name = None
+        self._coordinate_text = None
+        icon = copy_icon(self.palette().color(QPalette.ColorRole.ButtonText))
+
+        self.station_row = QWidget()
+        station_row_layout = QHBoxLayout(self.station_row)
+        station_row_layout.setContentsMargins(0, 0, 0, 0)
+        station_row_layout.addWidget(QLabel('Station'))
+        self.selected_station = QLabel()
+        self.selected_station.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.selected_station.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.selected_station.setWordWrap(True)
+        self.selected_station.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        station_row_layout.addWidget(self.selected_station, 1)
+        self.copy_station_button = QToolButton()
+        self.copy_station_button.setIcon(icon)
+        self.copy_station_button.setIconSize(QSize(18, 18))
+        self.copy_station_button.setAutoRaise(True)
+        self.copy_station_button.setToolTip(f'Copy station name ({self._copy_shortcut_label})')
+        self.copy_station_button.setAccessibleName('Copy station name')
+        self.copy_station_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.copy_station_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_station_button.clicked.connect(self.copy_station)
+        station_row_layout.addWidget(self.copy_station_button)
+        self.station_row.hide()
+        selection_layout.addWidget(self.station_row)
+
         self.coordinate_row = QWidget()
         coordinate_row_layout = QHBoxLayout(self.coordinate_row)
         coordinate_row_layout.setContentsMargins(0, 0, 0, 0)
@@ -1720,18 +1770,20 @@ class Sidebar(QScrollArea):
         self.selected_coordinate.setWordWrap(True)
         self.selected_coordinate.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         coordinate_row_layout.addWidget(self.selected_coordinate, 1)
-        self.copy_coordinate_action = QAction('Copy WGS 84 coordinate', self)
-        self.copy_coordinate_action.setIcon(copy_icon(self.palette().color(QPalette.ColorRole.ButtonText)))
+        self.copy_coordinate_action = QAction('Copy selected value', self)
         self.copy_coordinate_action.setShortcut(keys.shortcuts['copy_coordinate'])
         self.copy_coordinate_action.setAutoRepeat(False)
         self.copy_coordinate_action.setEnabled(False)
-        self.copy_coordinate_action.triggered.connect(self.copy_coordinate)
+        self.copy_coordinate_action.triggered.connect(self.copy_selected_shortcut)
         self.copy_coordinate_button = QToolButton()
-        self.copy_coordinate_button.setDefaultAction(self.copy_coordinate_action)
+        self.copy_coordinate_button.setIcon(icon)
         self.copy_coordinate_button.setIconSize(QSize(18, 18))
-        self.copy_coordinate_button.setToolTip(f'Copy WGS 84 coordinate ({keys.label("copy_coordinate")})')
+        self.copy_coordinate_button.setAutoRaise(True)
+        self.copy_coordinate_button.setEnabled(False)
+        self.copy_coordinate_button.setToolTip(f'Copy WGS 84 coordinate ({self._copy_shortcut_label})')
         self.copy_coordinate_button.setAccessibleName('Copy WGS 84 coordinate')
         self.copy_coordinate_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.copy_coordinate_button.clicked.connect(self.copy_coordinate)
         coordinate_row_layout.addWidget(self.copy_coordinate_button)
         selection_layout.addWidget(self.coordinate_row)
         self.selection_status = QLabel()
@@ -1744,6 +1796,8 @@ class Sidebar(QScrollArea):
         self.point_fields.verticalHeader().hide()
         self.point_fields.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.point_fields.setFixedHeight(238)
+        self.point_fields.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.point_fields.customContextMenuRequested.connect(self.show_point_field_menu)
         selection_layout.addWidget(self.point_fields)
         self.selection.hide()
 
@@ -1803,6 +1857,38 @@ class Sidebar(QScrollArea):
         self.dem_hint = QLabel(f'{keys.label("toggle_dem")}  ·  Points / DEM')
         dem_layout.addWidget(self.dem_hint)
 
+        cave_section = SidebarSection('Cave surveys')
+        cave_layout = QVBoxLayout(cave_section.body)
+        self.add_cave_button = QPushButton('Add cave survey…')
+        self.add_cave_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        cave_layout.addWidget(self.add_cave_button)
+        self.cave_list_container = QWidget()
+        self.cave_list_layout = QVBoxLayout(self.cave_list_container)
+        self.cave_list_layout.setContentsMargins(0, 2, 0, 2)
+        self.cave_list_layout.setSpacing(3)
+        self.cave_list_container.hide()
+        cave_layout.addWidget(self.cave_list_container)
+        self.cave_xray_checkbox = QCheckBox('X-ray through terrain')
+        self.cave_xray_checkbox.setChecked(True)
+        self.cave_xray_checkbox.setEnabled(False)
+        self.cave_xray_checkbox.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        cave_layout.addWidget(self.cave_xray_checkbox)
+        self.cave_passages_checkbox = QCheckBox('Passage walls (LRUD)')
+        self.cave_passages_checkbox.setChecked(False)
+        self.cave_passages_checkbox.setEnabled(False)
+        self.cave_passages_checkbox.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        cave_layout.addWidget(self.cave_passages_checkbox)
+        self.cave_hide_surface_checkbox = QCheckBox('Hide surface (cave only)')
+        self.cave_hide_surface_checkbox.setChecked(False)
+        self.cave_hide_surface_checkbox.setEnabled(False)
+        self.cave_hide_surface_checkbox.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        cave_layout.addWidget(self.cave_hide_surface_checkbox)
+        self.cave_status = QLabel('No cave surveys in project (.mak, .plt).')
+        self.cave_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.cave_status.setWordWrap(True)
+        self.cave_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        cave_layout.addWidget(self.cave_status)
+
         navigation = SidebarSection('Navigation')
         control_layout = QFormLayout(navigation.body)
         control_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -1842,6 +1928,7 @@ class Sidebar(QScrollArea):
             'selected_point': self.selection,
             'triangulation': triangulation,
             'sinkhole_extraction': sinkholes,
+            'cave_surveys': cave_section,
             'navigation': navigation,
         }
         for section, expanded in keys.sidebar_sections:
@@ -1853,8 +1940,13 @@ class Sidebar(QScrollArea):
 
     def apply_settings(self, keys):
         self.palette_rgba = keys.palette
+        self._copy_shortcut_label = keys.label('copy_coordinate')
         self.copy_coordinate_action.setShortcut(keys.shortcuts['copy_coordinate'])
-        self.copy_coordinate_button.setToolTip(f'Copy WGS 84 coordinate ({keys.label("copy_coordinate")})')
+        self.copy_station_button.setToolTip(f'Copy station name ({self._copy_shortcut_label})')
+        self.copy_coordinate_button.setToolTip(
+            'Copy WGS 84 coordinate' if self._station_name is not None
+            else f'Copy WGS 84 coordinate ({self._copy_shortcut_label})'
+        )
         self.jump_hint.setText(f'WGS 84 latitude, longitude  ·  {keys.label("jump_to_point")}')
         self.faces_hint.setText(f'{keys.label("toggle_faces")}  ·  Points / faces')
         self.dem_hint.setText(f'{keys.label("toggle_dem")}  ·  Points / DEM')
@@ -1957,10 +2049,88 @@ class Sidebar(QScrollArea):
         self.dem_status.setText(message)
         self.dem_status.setToolTip(message)
 
+    def copy_station(self):
+        if self._station_name is None:
+            return
+        QApplication.clipboard().setText(self._station_name)
+        self.coordinate_copied.emit(self._station_name)
+
     def copy_coordinate(self):
-        coordinate = self.selected_coordinate.text()
-        QApplication.clipboard().setText(coordinate)
-        self.coordinate_copied.emit(coordinate)
+        if self._coordinate_text is None:
+            return
+        QApplication.clipboard().setText(self._coordinate_text)
+        self.coordinate_copied.emit(self._coordinate_text)
+
+    def copy_selected_shortcut(self):
+        if self._station_name is not None:
+            self.copy_station()
+        elif self._coordinate_text is not None:
+            self.copy_coordinate()
+
+    def show_point_field_menu(self, position):
+        item = self.point_fields.itemAt(position)
+        if item is None:
+            return
+        row = item.row()
+        field_item = self.point_fields.item(row, 0)
+        value_item = self.point_fields.item(row, 1)
+        if value_item is None:
+            return
+        value = value_item.text()
+        field = field_item.text() if field_item is not None else ''
+        menu = QMenu(self.point_fields)
+        preview = value if len(value) <= 36 else value[:33] + '…'
+        copy_val = menu.addAction(f'Copy value ({preview})')
+        copy_row = menu.addAction(f'Copy "{field}: {preview}"') if field else None
+        chosen = menu.exec(self.point_fields.viewport().mapToGlobal(position))
+        if chosen is copy_val:
+            QApplication.clipboard().setText(value)
+            self.field_value_copied.emit(value)
+        elif copy_row is not None and chosen is copy_row:
+            text = f'{field}: {value}'
+            QApplication.clipboard().setText(text)
+            self.field_value_copied.emit(text)
+
+    def set_cave_surveys(self, entries):
+        while self.cave_list_layout.count():
+            child = self.cave_list_layout.takeAt(0)
+            widget = child.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self.cave_list_container.setVisible(bool(entries))
+        for entry in entries:
+            path = entry['path']
+            survey = entry['survey']
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(4)
+            checkbox = QCheckBox(survey.name or path.name)
+            checkbox.setChecked(entry['visible'])
+            checkbox.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            km = survey.total_length_m / 1000.0
+            miles = survey.total_length_m / 1609.344
+            checkbox.setToolTip(
+                f'{path.name}\n'
+                f'{len(survey.station_names):,} stations · {len(survey.segment_indices):,} shots · '
+                f'{km:.2f} km ({miles:.2f} mi)\n'
+                f'{survey.loop_count:,} loops · RMS {survey.rms_residual_m:.2f} m'
+            )
+            checkbox.toggled.connect(lambda checked, p=path: self.cave_toggled.emit(p, checked))
+            row_layout.addWidget(checkbox, 1)
+            fit_btn = QToolButton()
+            fit_btn.setText('Fit')
+            fit_btn.setToolTip(f'Fit view to {survey.name or path.name}')
+            fit_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            fit_btn.clicked.connect(lambda _checked=False, p=path: self.cave_fit_requested.emit(p))
+            row_layout.addWidget(fit_btn)
+            remove_btn = QToolButton()
+            remove_btn.setText('×')
+            remove_btn.setToolTip(f'Remove {path.name} from project')
+            remove_btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            remove_btn.clicked.connect(lambda _checked=False, p=path: self.cave_remove_requested.emit(p))
+            row_layout.addWidget(remove_btn)
+            self.cave_list_layout.addWidget(row)
 
     def focus_jump(self):
         self.jump_section.set_expanded(True)
@@ -1974,15 +2144,25 @@ class Sidebar(QScrollArea):
         if coordinate:
             self.jump_requested.emit(coordinate)
 
-    def show_selection(self, message=None, fields=(), coordinate=None):
+    def show_selection(self, message=None, fields=(), coordinate=None, station=None):
         self.selection.setVisible(message is not None)
+        self._station_name = station
+        self._coordinate_text = coordinate
+        self.station_row.setVisible(bool(fields) and station is not None)
+        if station is not None:
+            self.selected_station.setText(station)
         self.coordinate_row.setVisible(bool(fields))
         self.selected_coordinate.setText(coordinate or 'Unavailable')
-        self.copy_coordinate_action.setEnabled(coordinate is not None)
+        self.copy_coordinate_button.setEnabled(coordinate is not None)
+        self.copy_coordinate_button.setToolTip(
+            'Copy WGS 84 coordinate' if station is not None
+            else f'Copy WGS 84 coordinate ({self._copy_shortcut_label})'
+        )
         if coordinate is None:
             self.copy_coordinate_button.unsetCursor()
         else:
             self.copy_coordinate_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_coordinate_action.setEnabled(station is not None or coordinate is not None)
         self.selection_status.setText(message or '')
         self.point_fields.setVisible(bool(fields))
         self.point_fields.setRowCount(len(fields))
@@ -2033,6 +2213,15 @@ class YaleViewport(QOpenGLWidget):
         self.satellite_faces = ()
         self.show_faces = False
         self.show_dem = False
+        self.cave_line_vertices = None
+        self.cave_passage_vertices = None
+        self.cave_bounds = None
+        self.cave_dirty = False
+        self.cave_visible = True
+        self.cave_xray = True
+        self.cave_passages = False
+        self.hide_surface = False
+        self.selected_cave_xyz = None
         self.held = {}
         self.orbit_enabled = False
         self.orbit_pivot = None
@@ -2063,6 +2252,8 @@ class YaleViewport(QOpenGLWidget):
             print('OpenGL renderer:', self.renderer.GetString(0x1f01).decode(), flush=True)
             if self.tile is not None and self.pending is None:
                 self.pending = self.tile
+            if self.cave_line_vertices is not None:
+                self.cave_dirty = True
         except (RuntimeError, TypeError) as error:
             self.load_failed.emit(str(error))
             if self.benchmark_frames:
@@ -2211,6 +2402,65 @@ class YaleViewport(QOpenGLWidget):
             self.orbit_pivot = None
         self.change_view()
 
+    def set_cave_geometry(self, line_vertices, passage_vertices=None, bounds=None):
+        self.cave_line_vertices = line_vertices
+        self.cave_passage_vertices = passage_vertices
+        self.cave_bounds = bounds
+        self.cave_dirty = True
+        self.selected_cave_xyz = None
+        if self.tile is None and bounds is not None:
+            width, height = self.pixel_size()
+            self.camera = Camera({'bounds': bounds}, width / height)
+            center = 0.5 * (np.asarray(bounds[:3], dtype=float) + np.asarray(bounds[3:], dtype=float))
+            extents = np.asarray(bounds[3:], dtype=float) - np.asarray(bounds[:3], dtype=float)
+            self.camera.set_reference(center, extents)
+            self.camera.fit(width / height)
+            self.orbit_pivot = None
+        self.change_view()
+
+    def clear_cave_geometry(self):
+        self.cave_line_vertices = None
+        self.cave_passage_vertices = None
+        self.cave_bounds = None
+        self.cave_dirty = False
+        self.selected_cave_xyz = None
+        if self.renderer is not None:
+            self.makeCurrent()
+            self.renderer.clear_cave()
+            self.doneCurrent()
+        if self.tile is None:
+            self.camera = None
+        self.change_view()
+
+    def fit_cave(self, bounds=None, top=False):
+        target = self.cave_bounds if bounds is None else bounds
+        if target is None or self.camera is None:
+            return
+        bounds_arr = np.asarray(target, dtype=float)
+        center = 0.5 * (bounds_arr[:3] + bounds_arr[3:])
+        extents = np.maximum(bounds_arr[3:] - bounds_arr[:3], 1.0)
+        width, height = self.pixel_size()
+        self.camera.set_reference(center, extents)
+        self.camera.fit(width / height, top=top)
+        self.orbit_pivot = None
+        self.change_view()
+
+    def set_cave_visible(self, enabled):
+        self.cave_visible = bool(enabled)
+        self.update()
+
+    def set_cave_xray(self, enabled):
+        self.cave_xray = bool(enabled)
+        self.update()
+
+    def set_cave_passages(self, enabled):
+        self.cave_passages = bool(enabled)
+        self.update()
+
+    def set_hide_surface(self, enabled):
+        self.hide_surface = bool(enabled)
+        self.update()
+
     def schedule_tile(self, payload):
         self.pending = payload
         self.update()
@@ -2258,12 +2508,42 @@ class YaleViewport(QOpenGLWidget):
                     return
 
         if self.camera is None:
-            self.release_neighbors()
-            self.renderer.clear_tile()
+            if self.cave_bounds is not None:
+                self.camera = Camera({'bounds': self.cave_bounds}, width / height)
+                center = 0.5 * (np.asarray(self.cave_bounds[:3], dtype=float) +
+                                np.asarray(self.cave_bounds[3:], dtype=float))
+                extents = np.asarray(self.cave_bounds[3:], dtype=float) - np.asarray(self.cave_bounds[:3], dtype=float)
+                self.camera.set_reference(center, extents)
+                self.camera.fit(width / height)
+            else:
+                self.release_neighbors()
+                self.renderer.clear_tile()
+                self.renderer.clear_frame(width, height)
+                return
+        if self.tile is None:
             self.renderer.clear_frame(width, height)
+            self._draw_cave_overlay(self.view_matrix())
+            self.frame_painted = True
             return
         self.draw_tiles(width, height)
         self.frame_painted = True
+
+    def _draw_cave_overlay(self, matrix):
+        if not self.cave_visible or self.cave_line_vertices is None:
+            return
+        if self.cave_dirty:
+            self.cave_dirty = False
+            try:
+                self.renderer.upload_cave(self.cave_line_vertices, self.cave_passage_vertices)
+            except (OSError, ValueError, RuntimeError):
+                return
+        self.renderer.draw_cave(
+            matrix,
+            show_passages=self.cave_passages,
+            xray=self.cave_xray and self.tile is not None and not self.hide_surface,
+            selected_xyz=self.selected_cave_xyz,
+            pixel_ratio=self.devicePixelRatioF(),
+        )
 
     def draw_tiles(self, width, height):
         anchor = self.anchor_path
@@ -2306,6 +2586,9 @@ class YaleViewport(QOpenGLWidget):
         uploaded_mesh = False
         uploaded_dem = False
         self.renderer.clear_frame(width, height)
+        if self.hide_surface and self.cave_line_vertices is not None and self.cave_visible:
+            self._draw_cave_overlay(matrix)
+            return
         eye = self.camera.vantage()[:2]
         for path in sorted(self.wanted_tiles, key=lambda tile: tile == self.selected_path):
             renderer = self.renderer if path == anchor else self.neighbor_renderers.get(path)
@@ -2374,6 +2657,7 @@ class YaleViewport(QOpenGLWidget):
             if (faces or dem) and primitives:
                 satellite_faces.append(path)
             drawn.add(path)
+        self._draw_cave_overlay(matrix)
         self.satellite_faces = tuple(satellite_faces)
         drawn_tiles = tuple(path for path in self.wanted_tiles if path in drawn)
         if faces_drawn != self.drawn_faces or dems_drawn != self.drawn_dems:
@@ -2708,6 +2992,8 @@ class YaleWindow(QMainWindow):
         self.dem_prepare = TileLoader(cache_dir, self)
         self.dem_job = None
         self.dem_panel_path = None
+        self.cave_surveys = []
+        self.cave_directory = None
         self.details_loader.ready.connect(self.show_point_details)
         self.details_loader.failed.connect(self.point_details_failed)
         folder = args.tile.parent if args.tile is not None else self.tile_directories[0]
@@ -2734,6 +3020,7 @@ class YaleWindow(QMainWindow):
             file_menu = self.menuBar().addMenu('&File')
             file_menu.addAction(self.open_action)
             file_menu.addAction(self.open_folder_action)
+            file_menu.addAction('&Add cave survey…', self.choose_cave_survey)
             file_menu.addAction('&Download point clouds…', self.choose_download)
             file_menu.addSeparator()
             self.settings_action = file_menu.addAction('&Settings…', self.choose_settings)
@@ -2785,6 +3072,13 @@ class YaleWindow(QMainWindow):
             self.addAction(self.build_hillshade_action)
             self.sidebar.build_dem_button.clicked.connect(self.build_dem_or_toggle)
             self.sidebar.build_hillshade_button.clicked.connect(self.build_hillshade)
+            self.sidebar.add_cave_button.clicked.connect(self.choose_cave_survey)
+            self.sidebar.cave_toggled.connect(self.toggle_cave_survey)
+            self.sidebar.cave_fit_requested.connect(self.fit_cave_survey)
+            self.sidebar.cave_remove_requested.connect(self.remove_cave_survey)
+            self.sidebar.cave_xray_checkbox.toggled.connect(self.viewport.set_cave_xray)
+            self.sidebar.cave_passages_checkbox.toggled.connect(self.viewport.set_cave_passages)
+            self.sidebar.cave_hide_surface_checkbox.toggled.connect(self.viewport.set_hide_surface)
             self.dem_prepare.progress.connect(self.sidebar.show_dem_status)
             self.dem_prepare.ready.connect(self.start_dem_worker)
             self.dem_prepare.failed.connect(self.dem_failed)
@@ -2805,6 +3099,7 @@ class YaleWindow(QMainWindow):
             self.addAction(self.jump_action)
             self.sidebar.jump_requested.connect(self.jump_to_point)
             self.sidebar.coordinate_copied.connect(lambda coordinate: self.show_toast(f'Copied "{coordinate}"'))
+            self.sidebar.field_value_copied.connect(lambda value: self.show_toast(f'Copied "{value}"'))
             self.toast = QLabel(self)
             self.toast.setTextFormat(Qt.TextFormat.PlainText)
             self.toast.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -2902,6 +3197,243 @@ class YaleWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(self, 'Open YALE folder', str(self.tile_directories[0]))
         if folder:
             self.open_folder(Path(folder))
+        self.viewport.setFocus()
+
+    def choose_cave_survey(self):
+        start_dir = str(self.cave_directory or self.directory)
+        names, _ = QFileDialog.getOpenFileNames(
+            self,
+            'Add COMPASS cave survey',
+            start_dir,
+            'COMPASS projects (*.mak *.MAK *.plt *.PLT)',
+        )
+        for name in names:
+            self.add_cave_survey(Path(name), copy_to_project=True)
+        self.viewport.setFocus()
+
+    def add_cave_survey(self, path, *, copy_to_project=True, fit=None):
+        source = Path(path).expanduser().resolve()
+        self.cave_directory = source.parent
+        try:
+            survey = load_compass_survey(source)
+        except (OSError, ValueError, RuntimeError) as error:
+            self.show_toast(f'Could not load cave survey: {error}')
+            if self.sidebar is not None and not self.cave_surveys:
+                self.sidebar.cave_status.setText(f'Error: {error}')
+            return
+
+        if (self.viewport.tile is not None or copy_to_project) and not survey.georeferenced:
+            mak = find_referencing_mak(source)
+            hint = f'Add "{mak.name}" instead.' if mak is not None else 'Add a .mak project file (with UTM zone, datum, and fixed stations) or a georeferenced .plt file instead.'
+            message = f'{source.name} is not georeferenced and cannot be overlaid on LiDAR.\n\n{hint}'
+            QMessageBox.warning(self, 'Cave survey is not georeferenced', message)
+            return
+
+        target = source
+        if copy_to_project:
+            project_folder = self.active_project_folder() or (self.tile_directories[0] if self.tile_directories else None)
+            if project_folder is not None:
+                try:
+                    target = copy_survey_to_folder(source, project_folder)
+                    survey = load_compass_survey(target)
+                except (OSError, ValueError, RuntimeError) as error:
+                    self.show_toast(f'Could not copy cave survey into project: {error}')
+                    target = source
+
+        # Replace existing entry if the same path is already loaded.
+        replaced = False
+        for idx, entry in enumerate(self.cave_surveys):
+            if entry['path'] == target:
+                self.cave_surveys[idx] = {'path': target, 'survey': survey, 'visible': True}
+                replaced = True
+                break
+        if not replaced:
+            self.cave_surveys.append({'path': target, 'survey': survey, 'visible': True})
+
+        should_fit = (self.viewport.tile is None) if fit is None else fit
+        self.sync_caves_to_scene(fit_path=target if should_fit else None)
+        if self.viewport.tile is None:
+            self.pick_timer.start()
+            self.fps_timer.start()
+            self.update_fps()
+            self.refresh_view()
+
+    def load_project_cave_surveys(self):
+        project_folder = self.active_project_folder() or (self.tile_directories[0] if self.tile_directories else None)
+        if project_folder is None:
+            return
+        discovered = discover_project_surveys(project_folder)
+        if not discovered:
+            return
+        loaded_any = False
+        for path in discovered:
+            if any(entry['path'] == path for entry in self.cave_surveys):
+                continue
+            try:
+                survey = load_compass_survey(path)
+            except (OSError, ValueError, RuntimeError):
+                continue
+            self.cave_surveys.append({'path': path, 'survey': survey, 'visible': True})
+            loaded_any = True
+        if loaded_any:
+            self.sync_caves_to_scene(fit_path=None)
+            if self.viewport.tile is None and self.viewport.camera is not None:
+                self.pick_timer.start()
+                self.fps_timer.start()
+                self.update_fps()
+                self.refresh_view()
+
+    def sync_caves_to_scene(self, *, fit_path=None):
+        if not self.cave_surveys:
+            self.viewport.clear_cave_geometry()
+            self._update_cave_sidebar()
+            return
+        has_tile = self.viewport.tile is not None and self.georef is not None
+        if has_tile:
+            scene_origin = self.georef.origin
+            scene_srs = self.viewport.tile['srs']
+            unit_scale = 1.0
+            units = (scene_srs or {}).get('units') or {}
+            v_unit = (units.get('vertical') or units.get('horizontal') or '').lower()
+            if 'foot' in v_unit or 'feet' in v_unit or v_unit == 'ft':
+                unit_scale = 1.0 / FEET_TO_METERS
+        else:
+            # Shared standalone origin: center of all georeferenced caves (or first cave).
+            first_geo = next((e['survey'] for e in self.cave_surveys if e['survey'].georeferenced), None)
+            if first_geo is not None:
+                all_pts = np.vstack([
+                    e['survey'].station_xyz_m for e in self.cave_surveys
+                    if e['survey'].georeferenced and e['survey'].crs_proj == first_geo.crs_proj
+                ])
+                scene_origin = 0.5 * (all_pts.min(axis=0) + all_pts.max(axis=0))
+                scene_srs = {'horizontal': first_geo.crs_proj, 'units': {'horizontal': 'metre', 'vertical': 'metre'}}
+            else:
+                scene_origin = None
+                scene_srs = None
+            unit_scale = 1.0
+
+            if self.georef is not None:
+                self.georef.close()
+                self.georef = None
+            if scene_origin is not None and scene_srs is not None:
+                self.georef = TileCoordinates({'origin': scene_origin.tolist()}, scene_srs)
+
+        visible_lines = []
+        visible_passages = []
+        visible_segs_xy = []
+        all_lo = []
+        all_hi = []
+        fit_bounds = None
+        for entry in self.cave_surveys:
+            survey = entry['survey']
+            try:
+                scene_xyz, wgs84 = project_survey_to_scene(survey, scene_origin, scene_srs)
+            except (OSError, ValueError, RuntimeError) as error:
+                self.show_toast(f'Cave survey projection failed ({survey.source_path.name}): {error}')
+                entry['scene_xyz'] = None
+                entry['wgs84'] = None
+                entry['bounds'] = None
+                continue
+            entry['scene_xyz'] = scene_xyz
+            entry['wgs84'] = wgs84
+            lo = scene_xyz.min(axis=0)
+            hi = scene_xyz.max(axis=0)
+            entry['bounds'] = [float(lo[0]), float(lo[1]), float(lo[2]), float(hi[0]), float(hi[1]), float(hi[2])]
+            entry['line_vertices'] = build_centerline_vertices(survey, scene_xyz)
+            entry['passage_vertices'] = build_passage_vertices(survey, scene_xyz, unit_scale=unit_scale)
+            if entry['path'] == fit_path:
+                fit_bounds = entry['bounds']
+            if entry['visible']:
+                if len(entry['line_vertices']):
+                    visible_lines.append(entry['line_vertices'])
+                if len(entry['passage_vertices']):
+                    visible_passages.append(entry['passage_vertices'])
+                seg = survey.segment_indices
+                if len(seg):
+                    visible_segs_xy.append(np.column_stack((
+                        scene_xyz[seg[:, 0], 0], scene_xyz[seg[:, 0], 1],
+                        scene_xyz[seg[:, 1], 0], scene_xyz[seg[:, 1], 1],
+                    )))
+                all_lo.append(lo)
+                all_hi.append(hi)
+
+        if visible_lines:
+            combined_lines = np.concatenate(visible_lines)
+            combined_passages = np.concatenate(visible_passages) if visible_passages else np.empty(0, dtype=CAVE_LINE_VERTEX)
+            lo_all = np.min(all_lo, axis=0)
+            hi_all = np.max(all_hi, axis=0)
+            bounds = [float(lo_all[0]), float(lo_all[1]), float(lo_all[2]),
+                      float(hi_all[0]), float(hi_all[1]), float(hi_all[2])]
+            self.viewport.set_cave_geometry(combined_lines, combined_passages, bounds=bounds)
+            if fit_bounds is not None and has_tile:
+                self.viewport.fit_cave(fit_bounds)
+        else:
+            self.viewport.clear_cave_geometry()
+
+        if self.sidebar is not None:
+            self.sidebar.overview.set_cave_segments(np.vstack(visible_segs_xy) if visible_segs_xy else None)
+        self._update_cave_sidebar()
+
+    def _update_cave_sidebar(self):
+        if self.sidebar is None:
+            return
+        self.sidebar.set_cave_surveys(self.cave_surveys)
+        has_any = bool(self.cave_surveys)
+        has_passages = any(len(e.get('passage_vertices', ())) > 0 for e in self.cave_surveys if e['visible'])
+        self.sidebar.cave_xray_checkbox.setEnabled(has_any)
+        self.sidebar.cave_passages_checkbox.setEnabled(has_passages)
+        self.sidebar.cave_hide_surface_checkbox.setEnabled(has_any)
+        if not has_any:
+            self.sidebar.cave_hide_surface_checkbox.setChecked(False)
+            self.sidebar.cave_status.setText('No cave surveys in project (.mak, .plt).')
+            return
+        total_stations = sum(len(e['survey'].station_names) for e in self.cave_surveys)
+        total_shots = sum(len(e['survey'].segment_indices) for e in self.cave_surveys)
+        total_m = sum(e['survey'].total_length_m for e in self.cave_surveys)
+        total_loops = sum(e['survey'].loop_count for e in self.cave_surveys)
+        km = total_m / 1000.0
+        miles = total_m / 1609.344
+        if len(self.cave_surveys) == 1:
+            survey = self.cave_surveys[0]['survey']
+            geo_note = (f'{survey.crs_proj}' if survey.georeferenced
+                        else 'Un-georeferenced (add .mak for UTM/datum)')
+            lines = [
+                f'{total_stations:,} stations · {total_shots:,} shots · {km:.2f} km ({miles:.2f} mi)',
+                f'{total_loops:,} loops · RMS {survey.rms_residual_m:.2f} m · {geo_note}',
+            ]
+            if survey.warnings:
+                lines.append('Note: ' + '; '.join(survey.warnings[:2]))
+        else:
+            lines = [
+                f'{len(self.cave_surveys)} surveys · {total_stations:,} stations · {total_shots:,} shots',
+                f'{km:.2f} km ({miles:.2f} mi) · {total_loops:,} loops',
+            ]
+        self.sidebar.cave_status.setText('\n'.join(lines))
+
+    def toggle_cave_survey(self, path, visible):
+        for entry in self.cave_surveys:
+            if entry['path'] == path:
+                entry['visible'] = bool(visible)
+                break
+        self.sync_caves_to_scene(fit_path=None)
+
+    def fit_cave_survey(self, path=None):
+        bounds = None
+        if path is not None:
+            for entry in self.cave_surveys:
+                if entry['path'] == path:
+                    bounds = entry.get('bounds')
+                    break
+        self.viewport.fit_cave(bounds)
+        self.viewport.setFocus()
+
+    def remove_cave_survey(self, path):
+        project_folder = self.active_project_folder() or (self.tile_directories[0] if self.tile_directories else None)
+        if project_folder is not None:
+            remove_survey_from_folder(path, project_folder)
+        self.cave_surveys = [entry for entry in self.cave_surveys if entry['path'] != path]
+        self.sync_caves_to_scene(fit_path=None)
+        self.show_toast(f'Removed {Path(path).name}')
         self.viewport.setFocus()
 
     def apply_settings(self, keys):
@@ -3079,6 +3611,11 @@ class YaleWindow(QMainWindow):
         self.update_dem_panel()
         self.tile_directories = (folder,)
         self.directory = folder
+        self.cave_surveys = []
+        self.viewport.clear_cave_geometry()
+        if self.sidebar is not None:
+            self.sidebar.overview.set_cave_segments(None)
+        self._update_cave_sidebar()
         if dialog is not None:
             dialog.directory.setText(str(folder))
             dialog.paths = []
@@ -3128,6 +3665,7 @@ class YaleWindow(QMainWindow):
             'directories': list(map(str, self.tile_directories)),
             'include_remembered': False,
         })
+        self.load_project_cave_surveys()
 
     def catalog_ready(self, payload):
         entries = list({entry['path']: entry for entry in payload['tiles']}.values())
@@ -3158,6 +3696,9 @@ class YaleWindow(QMainWindow):
         self.begin_open(Path(anchor['path']))
 
     def open_file(self, path):
+        if is_cave_survey_path(path):
+            self.add_cave_survey(path, copy_to_project=False, fit=True)
+            return
         if self.loading:
             return
         try:
@@ -3249,6 +3790,8 @@ class YaleWindow(QMainWindow):
         self.update_mesh_panel()
         self.update_dem_panel()
         self.update_tile_status()
+        if self.cave_surveys:
+            self.sync_caves_to_scene(fit_path=None)
         if self.startup_crs_skipped:
             self.show_toast(f'{self.startup_crs_skipped:,} cached tiles use another CRS. Open them separately.')
             self.startup_crs_skipped = 0
@@ -3944,18 +4487,20 @@ class YaleWindow(QMainWindow):
             self.update_mesh_panel()
 
     def refresh_view(self):
-        if self.georef is None:
-            return
         view = self.viewport
-        view.update_neighborhood()
-        if self.mesh_job is None and self.mesh_panel_path != self.mesh_target():
-            self.update_mesh_panel()
-        if self.dem_job is None and self.dem_panel_path != self.mesh_target():
-            self.update_dem_panel()
-        self.refresh_overview()
-        self.load_next_neighbor()
+        if self.georef is None or view.camera is None:
+            return
+        if view.tiles:
+            view.update_neighborhood()
+            if self.mesh_job is None and self.mesh_panel_path != self.mesh_target():
+                self.update_mesh_panel()
+            if self.dem_job is None and self.dem_panel_path != self.mesh_target():
+                self.update_dem_panel()
+            self.refresh_overview()
+            self.load_next_neighbor()
         self.show_coordinates()
-        self.navigation_downloads.observe()
+        if view.tiles:
+            self.navigation_downloads.observe()
 
     def refresh_overview(self):
         view = self.viewport
@@ -4066,13 +4611,31 @@ class YaleWindow(QMainWindow):
         view.change_view()
 
     def select_point(self, position):
-        if self.georef is None:
-            return
         view = self.viewport
+        if view.camera is None:
+            return
         dpr = view.devicePixelRatioF()
         size = view.pixel_size()
         radius = view.pixel_radius(view.keys.selection_radius, size)
         pixel = (position.x() * dpr + .5, position.y() * dpr + .5)
+        if self.cave_surveys and view.cave_visible:
+            matrix = view.view_matrix()
+            best_hit = None
+            pick_radius = max(radius, 12.0)
+            for entry in self.cave_surveys:
+                if not entry['visible'] or entry.get('scene_xyz') is None:
+                    continue
+                hit_idx = pick_station(entry['scene_xyz'], matrix, size, pixel, radius=pick_radius)
+                if hit_idx is not None:
+                    best_hit = (entry, hit_idx)
+                    break
+            if best_hit is not None:
+                self._show_cave_station_details(*best_hit)
+                return
+        view.selected_cave_xyz = None
+        if self.georef is None or view.tile is None or view.hide_surface:
+            view.update()
+            return
         self.click_id = object()
         self.click_request = (view.scene_picker(), view.view_matrix(), size, pixel, view.hidden, radius)
         self.details_pending = None
@@ -4080,6 +4643,42 @@ class YaleWindow(QMainWindow):
         view.update()
         self.sidebar.show_selection('Finding the nearest point…')
         self.update_selection()
+
+    def _show_cave_station_details(self, entry, station_idx):
+        survey = entry['survey']
+        xyz = entry['scene_xyz'][station_idx]
+        wgs84 = entry.get('wgs84')
+        view = self.viewport
+        view.selected_vertex = view.selected_path = None
+        view.selected_cave_xyz = xyz
+        view.update()
+        name = survey.station_names[station_idx]
+        fixed_tag = ' (Fixed)' if survey.station_fixed[station_idx] else ''
+        svy_idx = int(survey.station_survey[station_idx])
+        svy = survey.surveys[svy_idx] if 0 <= svy_idx < len(survey.surveys) else None
+        native = survey.station_xyz_m[station_idx]
+        elev_m = native[2]
+        elev_ft = elev_m / FEET_TO_METERS
+        coordinate = None
+        if wgs84 is not None:
+            lon, lat = wgs84[station_idx]
+            coordinate = f'{lat:.7f}, {lon:.7f}'
+        rows = [
+            ('Station', f'{name}{fixed_tag}'),
+            ('Cave', survey.name),
+        ]
+        if svy is not None:
+            rows.append(('Survey', f'{svy.name} ({svy.date})' if svy.date else svy.name))
+            if svy.team:
+                rows.append(('Team', svy.team))
+        if coordinate is not None:
+            rows.append(('WGS 84', coordinate))
+        rows.append(('Elevation', f'{elev_m:,.2f} m ({elev_ft:,.1f} ft)'))
+        if survey.georeferenced:
+            rows.append(('UTM E / N', f'{native[0]:,.2f} m, {native[1]:,.2f} m'))
+        self.sidebar.show_selection(
+            f'Cave station {name}{fixed_tag}', fields=rows, coordinate=coordinate, station=name,
+        )
 
     def update_selection(self):
         view = self.viewport

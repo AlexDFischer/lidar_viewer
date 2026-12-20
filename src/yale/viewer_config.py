@@ -16,12 +16,12 @@ from yale.lidar_classes import CLASSES
 
 SIDEBAR_SECTIONS = (
     'classifications', 'tile_overview', 'coordinates', 'jump_to_point', 'selected_point', 'triangulation',
-    'sinkhole_extraction', 'navigation',
+    'sinkhole_extraction', 'cave_surveys', 'navigation',
 )
 
 SidebarSectionName = Literal[
     'classifications', 'tile_overview', 'coordinates', 'jump_to_point', 'selected_point', 'triangulation',
-    'sinkhole_extraction', 'navigation',
+    'sinkhole_extraction', 'cave_surveys', 'navigation',
 ]
 
 SIDEBAR_SECTION_LABELS = {
@@ -32,6 +32,7 @@ SIDEBAR_SECTION_LABELS = {
     'selected_point': 'Selected point',
     'triangulation': 'Triangulation',
     'sinkhole_extraction': 'Sinkhole extraction',
+    'cave_surveys': 'Cave surveys',
     'navigation': 'Navigation',
 }
 
