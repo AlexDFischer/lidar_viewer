@@ -64,7 +64,6 @@ class RequesterPaysTests(unittest.TestCase):
         catalog.search.return_value = ([
             DownloadTile('tile.laz', f'https://rockyweb.usgs.gov/staged/Elevation/LPC/Projects/Test_Survey/LAZ/tile.laz',
                          len(BODY), 'Test Survey', (-105, 32, -104, 33)),
-            DownloadTile('unknown.laz', 'https://rockyweb.usgs.gov/staged/Projects/Test_Survey/LAZ/unknown.laz'),
         ], False)
         credentials = Mock(side_effect=AssertionError('Catalog lookup does not use credentials'))
         provider = USGSRequesterPays(catalog=catalog, credentials=credentials)

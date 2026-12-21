@@ -21,7 +21,9 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from yale.aws_lidar import BUCKET, NANO, LidarS3, S3ResponseError, UsageLedger
 
 from yale.aws_credentials import config_directory, resolve_credentials, save_preference
+from yale.debug import debug_log, set_debug, set_debug_stream
 from yale.las_header import header
+from yale.lidar_catalog import CatalogError, ElevationIndexCatalog
 
 
 def log_verbose(message):
@@ -296,13 +298,24 @@ class USGSPublic:
     def open(self, url):
         public_url(url)
         request = Request(url, headers={'User-Agent': 'YALE (Yet Another Lidar Explorer)', 'Accept-Encoding': 'identity'})
+        debug_log('download', f'HTTP GET start timeout=25s url={url}')
+        t0 = monotonic()
         try:
-            return self.opener.open(request, timeout=25)
+            response = self.opener.open(request, timeout=25)
+            headers = getattr(response, 'headers', None) or {}
+            debug_log(
+                'download',
+                f'HTTP GET headers status={getattr(response, "status", None)} ttfb={monotonic() - t0:.3f}s '
+                f'content_length={headers.get("Content-Length")} url={url}',
+            )
+            return response
         except HTTPError as error:
+            debug_log('download', f'HTTP GET error status={error.code} elapsed={monotonic() - t0:.3f}s url={url}')
             log_verbose(_format_http_error(url, error))
             error.close()
             raise DownloadError(f'USGS returned HTTP {error.code}. Try again later.') from None
         except (URLError, TimeoutError, HTTPException) as error:
+            debug_log('download', f'HTTP GET failed after {monotonic() - t0:.3f}s: {type(error).__name__}: {error} url={url}')
             reason = getattr(error, 'reason', None)
             details = f'{type(error).__name__}: {error!r}'
             if reason is not None:
@@ -473,21 +486,67 @@ def requester_pays_key(value):
     return value
 
 
+class USGSIndexPublic(USGSPublic):
+    """USGS LPC provider using 3DEPElevationIndex + cached VPCs with TNMAccess fallback."""
+    label = 'USGS National Map (free)'
+
+    def __init__(self, opener=None, index_catalog=None):
+        super().__init__(opener=opener)
+        self.index = index_catalog if index_catalog is not None else ElevationIndexCatalog(opener=opener)
+
+    def tile_size(self, url):
+        return self.index.head_size(url)
+
+    def search(self, bounds):
+        debug_log('download', f'USGSIndexPublic.search start bounds={bounds!r}')
+        try:
+            catalog_tiles, truncated = self.index.search(bounds, max_results=self.result_limit)
+        except CatalogError as error:
+            log_verbose(f'Index catalog failed ({error}); falling back to TNMAccess')
+            debug_log('download', f'Index catalog failed ({error}); falling back to TNMAccess')
+            return super().search(bounds)
+        tiles = [
+            DownloadTile(item.name, item.url, item.size, item.title, item.bounds)
+            for item in catalog_tiles
+        ]
+        debug_log('download', f'USGSIndexPublic.search done tiles={len(tiles)} truncated={truncated}')
+        return tiles, truncated
+
+
 class USGSRequesterPays:
     label = 'USGS S3 (Requester Pays)'
 
     def __init__(self, catalog=None, client_factory=LidarS3, credentials=resolve_credentials):
-        self.catalog = catalog if catalog is not None else USGSPublic()
+        self.catalog = catalog if catalog is not None else USGSIndexPublic()
         self.client_factory = client_factory
         self.credentials = credentials
         self.client = None
 
+    def _resolve_s3_head(self, keys):
+        """Resolve exact S3 key and byte size via signed S3 HEAD (0 egress bytes, ledger-tracked)."""
+        if self.client is None:
+            self.client = self.client_factory(Path.cwd(), config_directory())
+        client = self.client
+        if not client.status()['connected']:
+            client.connect(self.credentials().values)
+        for candidate in keys:
+            debug_log('s3', f'Resolving size via S3 HEAD key={candidate}')
+            try:
+                offer = client.quote(candidate)
+                debug_log('s3', f'S3 HEAD ok key={candidate} size={offer["size"]}')
+                return candidate, offer['size']
+            except S3ResponseError as error:
+                if error.status != 404:
+                    raise
+                debug_log('s3', f'S3 HEAD 404 key={candidate}')
+        return None, None
+
     def search(self, bounds):
+        debug_log('s3', f'USGSRequesterPays.search start bounds={bounds!r}')
         products, truncated = self.catalog.search(bounds)
+        debug_log('s3', f'Catalog returned {len(products)} product(s); resolving keys/sizes')
         tiles = {}
         for product in products:
-            if product.size is None:
-                continue
             path = unquote(urlsplit(product.locator).path)
             # Preserve the catalog's full project path, including LAZ/laz.
             # Some older objects also use shorter keys in Requester Pays.
@@ -506,8 +565,22 @@ class USGSRequesterPays:
                 ))
             except (StopIteration, DownloadError):
                 continue
-            tiles.setdefault(key, DownloadTile(product.name, key, product.size, product.title,
-                                               product.bounds, alternate_keys=alternates))
+            size = product.size
+            resolved_key = key
+            resolved_alternates = alternates
+            if size is None:
+                found_key, found_size = self._resolve_s3_head((key, *alternates))
+                if found_key is None or found_size is None:
+                    debug_log('s3', f'Skipping product not found on S3: {product.name}')
+                    continue
+                resolved_key = found_key
+                resolved_alternates = tuple(k for k in (key, *alternates) if k != found_key)
+                size = found_size
+            tiles.setdefault(resolved_key, DownloadTile(
+                product.name, resolved_key, size, product.title,
+                product.bounds, alternate_keys=resolved_alternates,
+            ))
+        debug_log('s3', f'USGSRequesterPays.search done tiles={len(tiles)} truncated={truncated}')
         return list(tiles.values()), truncated
 
     def download(self, tile, directory, progress):
@@ -563,7 +636,7 @@ class USGSRequesterPays:
 
 # Providers expose a label, search(bounds) -> (tiles, truncated), and
 # download(tile, directory, progress) -> Path. Credentials and transport are provider-specific.
-PROVIDERS = {FREE_PROVIDER: USGSPublic, PAID_PROVIDER: USGSRequesterPays}
+PROVIDERS = {FREE_PROVIDER: USGSIndexPublic, PAID_PROVIDER: USGSRequesterPays}
 
 
 def send(**message):
@@ -571,11 +644,17 @@ def send(**message):
 
 
 def main():
+    # Worker stdout carries JSON-lines IPC; emit debug logs on stderr so Qt forwards them cleanly.
+    set_debug_stream(sys.stderr)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('provider', choices=PROVIDERS)
     parser.add_argument('operation', choices=('search', 'download'))
+    parser.add_argument('--debug', action='store_true', help='Enable verbose debug logging')
     parser.add_argument('values', nargs='+')
     args = parser.parse_args()
+    if args.debug:
+        set_debug(True)
+    debug_log('download-worker', f'Start provider={args.provider} operation={args.operation} args={args.values!r}')
 
     def stop(signum, frame):
         raise Cancelled()

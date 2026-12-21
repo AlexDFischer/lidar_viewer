@@ -52,6 +52,7 @@ else:
 
 from yale.aws_credentials import ENV_KEYS, CredentialError, browser_command, selected_profile
 from yale.coordinates import PointPicker, TileCoordinates, parse_wgs84
+from yale.debug import DEBUG_PREFIX, debug_log, is_debug
 from yale.downloads import (
     PAID_PROVIDER, PROVIDERS, contains_wgs84, covering_tiles, download_method, paid_estimate, paid_ledger,
     requester_pays_key, save_download_method, search_bounds,
@@ -224,13 +225,21 @@ class TileLoader(QProcess):
     def run_worker(self, python, arguments):
         self.result = self.failure = None
         self.stderr_chunks.clear()
+        debug_log('worker', f'Starting subprocess: {python} {" ".join(str(a) for a in arguments)}')
         self.start(python, arguments)
 
     def forward_stderr(self):
         text = bytes(self.readAllStandardError()).decode(errors='replace')
         if text:
             self.stderr_chunks.append(text)
-            print(text, end='', file=sys.stderr, flush=True)
+            if is_debug() and DEBUG_PREFIX in text:
+                for line in text.splitlines(keepends=True):
+                    if line.startswith(DEBUG_PREFIX):
+                        print(line, end='', file=sys.stdout, flush=True)
+                    else:
+                        print(line, end='', file=sys.stderr, flush=True)
+            else:
+                print(text, end='', file=sys.stderr, flush=True)
 
     def read_messages(self):
         while self.canReadLine():

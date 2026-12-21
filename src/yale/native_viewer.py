@@ -1045,7 +1045,12 @@ def main(argv=None):
     parser.add_argument('--prepare-only', action='store_true', help='Decode or verify cache without opening a window')
     parser.add_argument('--benchmark', type=int, metavar='FRAMES', help='Measure this many orbit draws and exit')
     parser.add_argument('--offscreen', action='store_true', help='Use an offscreen SDL context for a benchmark')
+    parser.add_argument('--debug', action='store_true', help='Enable verbose debug logging to stdout')
     args = parser.parse_args(argv)
+    if args.debug:
+        from yale.debug import debug_log, set_debug
+        set_debug(True)
+        debug_log('viewer', 'Debug logging enabled')
     if (args.benchmark is not None and args.benchmark < 1) or (args.offscreen and not args.benchmark):
         parser.error('Benchmark frame count must be positive, and --offscreen requires --benchmark')
     if args.tile is None and (args.prepare_only or args.benchmark is not None):

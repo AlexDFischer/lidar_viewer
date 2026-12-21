@@ -711,13 +711,25 @@ SUBCOMMANDS = {
 
 
 def main(argv=None):
+    from yale.debug import debug_log, set_debug
+
     args = list(sys.argv[1:] if argv is None else argv)
+    if '--debug' in args:
+        set_debug(True)
+        args = [arg for arg in args if arg != '--debug']
+        debug_log('cli', f'Debug logging enabled (argv={args!r})')
+
     if args and args[0] in SUBCOMMANDS:
         return SUBCOMMANDS[args[0]][1](args[1:])
 
     parser = argparse.ArgumentParser(
         prog='yale',
         description='YALE (Yet Another Lidar Explorer) command-line interface.',
+    )
+    parser.add_argument(
+        '--debug',
+        action='store_true',
+        help='Enable verbose debug logging to stdout (propagated to worker subprocesses)',
     )
     subparsers = parser.add_subparsers(dest='command', metavar='COMMAND', required=True)
     for name, (summary, _handler) in SUBCOMMANDS.items():
