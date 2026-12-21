@@ -1057,8 +1057,9 @@ def main(argv=None):
         parser.error('Provide a LAS/LAZ file for --prepare-only or --benchmark.')
     try:
         if (args.prepare_only or args.offscreen) and args.cache_dir is None:
+            global_content = read_settings(SETTINGS_PATH) if SETTINGS_PATH.is_file() else {}
             folder = (args.tile_dirs[0].expanduser().resolve() if args.tile_dirs else
-                      default_folder(read_settings(SETTINGS_PATH), SETTINGS_PATH))
+                      default_folder(global_content, SETTINGS_PATH))
             args.cache_dir = folder_cache(folder)
         if args.prepare_only:
             report_preparation(args.tile, args.cache_dir)

@@ -103,7 +103,8 @@ class SettingsModelTests(unittest.TestCase):
 
     def test_parse_repo_settings_yaml(self):
         from yale.native_viewer import SETTINGS_PATH
-        model = parse_settings_model(read_settings(SETTINGS_PATH), SETTINGS_PATH.name)
+        content = read_settings(SETTINGS_PATH) if SETTINGS_PATH.is_file() else {}
+        model = parse_settings_model(content, SETTINGS_PATH.name)
         self.assertEqual(model.default_folder, 'default_project/')
         self.assertGreaterEqual(model.point_size_px, 1)
 

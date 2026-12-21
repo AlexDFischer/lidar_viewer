@@ -145,5 +145,33 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(second_path.read_bytes(), other_data)
 
 
+    def test_worker_reports_credential_error_type(self):
+        import io
+        import json
+        import sys
+        from unittest.mock import patch
+        from yale.aws_credentials import CredentialError
+        from yale import downloads
+
+        message = 'Could not resolve credentials for AWS profile lidar-viewer.'
+
+        class FailingProvider:
+            def search(self, bounds):
+                raise CredentialError(message)
+
+        output = io.StringIO()
+        stderr = io.StringIO()
+        with patch.dict(downloads.PROVIDERS, {'usgs-requester-pays': FailingProvider}), \
+                patch.object(sys, 'argv', ['downloads', 'usgs-requester-pays', 'search', '[-105,32,-104,33]']), \
+                patch.object(sys, 'stdout', output), \
+                patch.object(sys, 'stderr', stderr):
+            code = downloads.main()
+
+        self.assertEqual(code, 1)
+        payload = json.loads(output.getvalue().strip())
+        self.assertEqual(payload, {'error': message, 'error_type': 'CredentialError'})
+        self.assertNotIn('Traceback', stderr.getvalue())
+
+
 if __name__ == '__main__':
     unittest.main()

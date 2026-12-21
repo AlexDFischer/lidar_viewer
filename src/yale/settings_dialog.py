@@ -684,7 +684,8 @@ class SettingsDialog(QDialog):
         self._google_key_edited = False
 
         self._global_defaults = YaleSettings().model_dump()
-        self._global_data = merge_settings(self._global_defaults, read_settings(self.global_path))
+        global_overrides = read_settings(self.global_path) if self.global_path.is_file() else {}
+        self._global_data = merge_settings(self._global_defaults, global_overrides)
         if self.project_path is not None and self.project_path.is_file():
             self._project_overrides = read_settings(self.project_path, allow_empty=True)
         else:

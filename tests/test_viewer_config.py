@@ -241,6 +241,22 @@ class ViewerConfigTests(unittest.TestCase):
             self.assertEqual(merged_self['point_size_px'], 3)
             self.assertEqual(source_self, 'settings.yaml')
 
+    def test_missing_global_settings_uses_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing_global = root / 'repo' / 'settings.yaml'
+            project = root / 'project'
+            project.mkdir()
+
+            merged, source = load_folder_settings(missing_global, project)
+            self.assertEqual(merged, {})
+            self.assertEqual(source, 'settings.yaml')
+
+            (project / 'settings.yaml').write_text('point_size_px: 6\n', encoding='utf-8')
+            merged, source = load_folder_settings(missing_global, project)
+            self.assertEqual(merged, {'point_size_px': 6})
+            self.assertEqual(source, str(project / 'settings.yaml'))
+
     def test_load_folder_settings_rejects_invalid_project_yaml(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -264,7 +280,7 @@ class ViewerConfigTests(unittest.TestCase):
         from yale.qt_viewer import QApplication, YaleWindow, ViewerSettings
 
         app = QApplication.instance() or QApplication([])
-        global_content = read_settings(SETTINGS_PATH)
+        global_content = read_settings(SETTINGS_PATH) if SETTINGS_PATH.is_file() else {}
         keys = ViewerSettings(SETTINGS_PATH, global_content)
 
         with tempfile.TemporaryDirectory() as tmp:

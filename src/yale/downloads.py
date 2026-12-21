@@ -20,7 +20,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from yale.aws_lidar import BUCKET, NANO, LidarS3, S3ResponseError, UsageLedger
 
-from yale.aws_credentials import config_directory, resolve_credentials, save_preference
+from yale.aws_credentials import CredentialError, config_directory, resolve_credentials, save_preference
 from yale.debug import debug_log, set_debug, set_debug_stream
 from yale.las_header import header
 from yale.lidar_catalog import CatalogError, ElevationIndexCatalog
@@ -687,10 +687,14 @@ def main():
     except Cancelled:
         send(cancelled=True, paths=paths, errors=errors, completed=completed)
         return 0
+    except CredentialError as error:
+        log_verbose(f'AWS credentials required ({args.provider} {args.operation}): {error}')
+        send(error=str(error), error_type=type(error).__name__)
+        return 1
     except (ValueError, OSError, HTTPException, sqlite3.Error) as error:
         log_verbose(f'Worker failed ({args.provider} {args.operation}): '
                     f'{type(error).__name__}: {error}\n{traceback.format_exc().rstrip()}')
-        send(error=str(error))
+        send(error=str(error), error_type=type(error).__name__)
         return 1
 
 

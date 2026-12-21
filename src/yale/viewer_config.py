@@ -983,7 +983,7 @@ def merge_settings(base, override):
 def load_folder_settings(global_path, folder=None, *, global_content=None):
     global_path = Path(global_path)
     if global_content is None:
-        global_content = read_settings(global_path)
+        global_content = read_settings(global_path) if global_path.is_file() else {}
     if folder is None:
         return global_content, global_path.name
     override_path = Path(folder) / 'settings.yaml'

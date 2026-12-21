@@ -362,6 +362,42 @@ class JumpDownloadTests(unittest.TestCase):
         YaleWindow.open_downloaded_tiles(dummy, [], ['bad file'], jump_lonlat=(-104.6850, 32.0822))
         self.assertEqual(dummy.toasts[-1], 'Downloaded tiles could not be opened.')
 
+    def test_credential_error_shows_dialog_with_settings_action(self):
+        from yale.qt_viewer import QMessageBox
+
+        self.window.choose_settings = unittest.mock.MagicMock()
+        self.nav.provider = 'usgs-requester-pays'
+        self.nav.phase = 'search'
+        self.nav.request_scene = self.window.viewport.tiles
+        self.nav.pending_jump = ('32.0, -104.0', -104.0, 32.0, None, None)
+        self.nav.worker.failure_type = 'CredentialError'
+        message = (
+            'Could not resolve credentials for AWS profile lidar-viewer. '
+            'Sign in or check your AWS CLI configuration.'
+        )
+
+        captured = {}
+
+        def fake_exec(box):
+            captured['title'] = box.windowTitle()
+            captured['text'] = box.text()
+            captured['informative'] = box.informativeText()
+            open_button = next(
+                b for b in box.buttons() if b.text() == 'Open AWS settings…'
+            )
+            box.clickedButton = lambda: open_button
+            return 0
+
+        with patch.object(QMessageBox, 'exec', fake_exec):
+            self.nav.failed(message)
+
+        self.assertEqual(captured['title'], 'AWS sign-in required')
+        self.assertEqual(captured['text'], message)
+        self.assertIn('USGS National Map', captured['informative'])
+        self.assertIsNone(self.nav.pending_jump)
+        self.assertIsNone(self.nav.phase)
+        self.window.choose_settings.assert_called_once_with(initial_group='Point Cloud Downloads')
+
 
 if __name__ == '__main__':
     unittest.main()

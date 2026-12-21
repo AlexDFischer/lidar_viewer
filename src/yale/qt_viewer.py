@@ -123,7 +123,7 @@ class ViewerSettings:
 
     def __init__(self, path, content=None, *, source=None):
         if content is None:
-            content = read_settings(path)
+            content = read_settings(path) if Path(path).is_file() else {}
         label = path.name if source is None else str(source)
         self.shortcuts, self.by_chord = self.validate_shortcuts(content, label)
 
@@ -201,6 +201,7 @@ class TileLoader(QProcess):
         self.setWorkingDirectory(str(VIEWER_DIR))
         self.result = None
         self.failure = None
+        self.failure_type = None
         self.stderr_chunks = []
         self.closing = False
         self.readyReadStandardOutput.connect(self.read_messages)
@@ -223,7 +224,7 @@ class TileLoader(QProcess):
         self.run_worker(python, arguments)
 
     def run_worker(self, python, arguments):
-        self.result = self.failure = None
+        self.result = self.failure = self.failure_type = None
         self.stderr_chunks.clear()
         debug_log('worker', f'Starting subprocess: {python} {" ".join(str(a) for a in arguments)}')
         self.start(python, arguments)
@@ -250,6 +251,7 @@ class TileLoader(QProcess):
                 message = json.loads(line)
                 if 'error' in message:
                     self.failure = message['error']
+                    self.failure_type = message.get('error_type')
                 elif 'stage' in message:
                     count, total = message['count'], message['total']
                     amount = f'{count:,} / {total:,}' if total else f'{count:,}'
@@ -408,6 +410,27 @@ def paid_cost_text(tiles):
 def log_download_errors(operation, errors):
     for error in errors:
         print(f'YALE download ({operation}): {error}', file=sys.stderr, flush=True)
+
+
+def show_download_error_dialog(parent, window, title, message, *, is_credential_error=False):
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Warning if is_credential_error else QMessageBox.Icon.Critical)
+    box.setWindowTitle('AWS sign-in required' if is_credential_error else title)
+    box.setText(message)
+    open_settings = None
+    if is_credential_error:
+        box.setInformativeText(
+            'Open Download options to sign in to AWS, choose a different profile, '
+            'or switch to the free USGS National Map provider.'
+        )
+        open_settings = box.addButton('Open AWS settings…', QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.setDefaultButton(open_settings)
+    else:
+        box.addButton(QMessageBox.StandardButton.Ok)
+    box.exec()
+    if open_settings is not None and box.clickedButton() is open_settings:
+        window.choose_settings(initial_group='Point Cloud Downloads')
 
 
 def download_tile_items(tile, checked):
@@ -693,8 +716,16 @@ class DownloadDialog(QDialog):
         if self.cancelling:
             self.end_operation('Operation cancelled.')
             return
-        log_download_errors(f'{self.provider} {self.operation}', [error])
-        message = 'Tile search failed.' if self.operation == 'search' else 'Download failed.'
+        operation = self.operation
+        is_credential_error = self.worker.failure_type == 'CredentialError'
+        log_download_errors(f'{self.provider} {operation}', [error])
+        if is_credential_error:
+            self.end_operation(error)
+            show_download_error_dialog(
+                self, self.window, 'AWS sign-in required', error, is_credential_error=True
+            )
+            return
+        message = 'Tile search failed.' if operation == 'search' else 'Download failed.'
         self.end_operation(f'{message} See terminal for details.')
         self.status.setToolTip(error)
 
@@ -1097,10 +1128,19 @@ class NavigationDownloads:
 
     def failed(self, message):
         phase = self.phase
+        is_credential_error = self.worker.failure_type == 'CredentialError'
         log_download_errors(f'{self.provider} {phase}', [message])
         self.phase = None
         if not self.current_scene():
             self.jump_target = self.pending_jump = None
+            return
+        if is_credential_error:
+            self.pending_jump = None
+            self.jump_target = None
+            self.window.statusBar().showMessage('AWS sign-in required to download tiles.', 7000)
+            show_download_error_dialog(
+                self.window, self.window, 'AWS sign-in required', message, is_credential_error=True
+            )
             return
         if phase == 'search' and self.pending_jump is not None:
             pending = self.pending_jump
@@ -4878,7 +4918,7 @@ def configure_linux_platform_theme(env=None, platform=None, plugins_dir=None):
 
 
 def run_qt(args):
-    global_content = read_settings(SETTINGS_PATH)
+    global_content = read_settings(SETTINGS_PATH) if SETTINGS_PATH.is_file() else {}
     source_dirs = getattr(args, 'tile_dirs', None)
     startup_folder = (source_dirs[0].expanduser().resolve() if source_dirs else
                       default_folder(global_content, SETTINGS_PATH))

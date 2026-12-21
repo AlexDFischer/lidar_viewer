@@ -157,7 +157,8 @@ def main():
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
     os.environ.setdefault('SDL_VIDEODRIVER', 'offscreen')
     app = qt.QApplication([])
-    keys = qt.ViewerSettings(SETTINGS_PATH, read_settings(SETTINGS_PATH))
+    global_content = read_settings(SETTINGS_PATH) if SETTINGS_PATH.is_file() else {}
+    keys = qt.ViewerSettings(SETTINGS_PATH, global_content)
     measure_catalog(keys, args.frames)
     if not args.catalog_only:
         measure_residency(app, keys, args.points_per_tile, args.frames)
