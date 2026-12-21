@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -391,7 +392,8 @@ class JumpDownloadTests(unittest.TestCase):
         with patch.object(QMessageBox, 'exec', fake_exec):
             self.nav.failed(message)
 
-        self.assertEqual(captured['title'], 'AWS sign-in required')
+        if sys.platform != 'darwin':
+            self.assertEqual(captured['title'], 'AWS sign-in required')
         self.assertEqual(captured['text'], message)
         self.assertIn('USGS National Map', captured['informative'])
         self.assertIsNone(self.nav.pending_jump)

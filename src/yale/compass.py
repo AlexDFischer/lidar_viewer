@@ -408,16 +408,20 @@ def parse_dat_text(
 
 
 def _resolve_case_insensitive(directory: Path, filename: str) -> Path | None:
-    """Resolve a relative filename in directory, falling back to case-insensitive match."""
+    """Resolve a relative filename in directory, returning the actual on-disk casing."""
     clean = filename.replace('\\', '/').strip()
     direct = directory / clean
-    if direct.is_file():
-        return direct
-    target_lower = Path(clean).name.lower()
-    if directory.is_dir():
-        for entry in directory.iterdir():
-            if entry.is_file() and entry.name.lower() == target_lower:
+    parent = direct.parent
+    target_name = direct.name
+    target_lower = target_name.lower()
+    if parent.is_dir():
+        fallback = None
+        for entry in parent.iterdir():
+            if entry.name == target_name and entry.is_file():
                 return entry
+            if fallback is None and entry.name.lower() == target_lower and entry.is_file():
+                fallback = entry
+        return fallback
     return None
 
 
