@@ -151,7 +151,10 @@ class DownloadTests(unittest.TestCase):
         import sys
         from unittest.mock import patch
         from yale.aws_credentials import CredentialError
+        from yale import debug as yale_debug
         from yale import downloads
+
+        self.addCleanup(yale_debug.set_debug_stream, yale_debug._stream)
 
         message = 'Could not resolve credentials for AWS profile lidar-viewer.'
 
