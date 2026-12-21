@@ -1,0 +1,5 @@
+# Global YALE settings overrides.
+#
+# All default values live in yale.viewer_config.YaleSettings.
+# Add any keys here to override the defaults globally, or use the Settings
+# dialog in the viewer.
